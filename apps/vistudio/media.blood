@@ -1,0 +1,24 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv fn enrich(mut m: Mod) {
+    describe_engine(mut m)
+    if m.photos.is_empty() && m.page.starts_with("https://github.com/") {
+        let parts = m.page.split("/")
+        if parts.len() >= 5 && safe_parts(parts[3]) && safe_parts(parts[4]) {
+            m.photos.push("https://opengraph.githubassets.com/studio/${parts[3]}/${parts[4]}")
+        }
+    }
+    if m.source == "aVIary" || m.category != "Divers" { return }
+    let title = std.text.lower(m.title)
+    let filters: [str;9] = ["mission|gameplay|traffic|realistic|health|police|hitman","vehicle| add-on|add on|bmw|mercedes|audi |porsche|renault|car |ford |ferrari|lamborghini|yaris|nissan|honda|dodge |toyota|tesla|mustang","tool|manager|utility|loader|launcher","outfit|hair|skin |player |jason|lucia|shirt|t-shirt|dress|jeans|hoodie","menu|trainer|hud","radio|music|audio|sound","camera|view|cinema","weapon|pistol|rifle|glock|gun |ak-","multiplayer|split screen|coop"]
+    for k in 0..filters.len() {
+        for word in filters[k].split("|") {
+            if title.contains(word) { m.category = CATS[k+1].clone(); return }
+        }
+    }
+}
+
+priv fn highlights(mut s: State) {
+    for n in 0..s.catalog.mods.len() { enrich(mut s.catalog.mods[n]) }
+}

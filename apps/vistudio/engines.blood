@@ -1,0 +1,124 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv const REPOS: [str;2] = ["letilav0/VISE","0x000NULL/vicehook"]
+priv const ENGINES: [str;2] = ["VISE","ViceHook"]
+
+@derive(std.Json)
+priv struct Asset {
+    name: str = ""
+    digest: str = ""
+    bytes: u64 = 0
+    url: str = ""
+}
+
+@derive(std.Json)
+priv struct Release {
+    version: str = ""
+    date: str = ""
+    items: Vec<Asset> = []
+    proof: Asset = Asset {}
+}
+
+priv fn asset_bytes(curl: str, a: Asset) -> Vec<u8> needs { std.sys.Process } {
+    if a.bytes == 0 || a.bytes > 134217728 || a.digest.len() != 64 { return [] }
+    let data = fetch(curl,a.url,a.bytes)
+    if data.len() != a.bytes || fingerprint(data.view_of()) != a.digest { return [] }
+    move data
+}
+
+priv fn release_info(curl: str, ix: u64) -> Release needs { std.sys.Process } {
+    let repo = REPOS[ix]
+    let raw = fetch(curl,"https://api.github.com/repos/$repo/releases/latest",2097152)
+    let doc = std.json.Value.parse_bytes(raw.view_of()) ?? return Release {}
+    if (get(doc,"draft").as_bool() ?? true) || (get(doc,"prerelease").as_bool() ?? true) { return Release {} }
+    let tag = field(doc,"tag_name")
+    if !tag.starts_with("v") || !safe_parts(tag) || tag.contains("/") || tag.len() < 4 { return Release {} }
+    let version = tag[1..].clone()
+    for part in version.split(".") { let _ = std.num.parse_u64(part) ?? return Release {} }
+    let prefix = "https://github.com/$repo/releases/download/$tag/"
+    let proof = if ix == 0 { "SHA256SUMS.txt" } else { "vicehook-bundle.json" }
+    let bundle = if ix == 0 { "VISE-Runner-Bundle-$version-windows-x64.zip" } else { "ViceHook-$version-windows-x64.zip" }
+    let result = Release { version: version.clone(), date: day(field(doc,"published_at")) }
+    let assets = get(doc,"assets")
+    for i in 0..assets.len() {
+        let .Some(row) = assets.at_view(i) else { continue }
+        let name = field(row,"name")
+        let url = field(row,"browser_download_url")
+        let hash = field(row,"digest")
+        if !safe_parts(name) || name.contains("/") || url != "$prefix$name" || !hash.starts_with("sha256:") || hash.len() != 71 { continue }
+        let a = Asset { name: name.clone(), url: url.clone(), digest: std.text.lower(hash[7..]),bytes: get(row,"size").as_u64() ?? 0 }
+        if name == proof && a.bytes <= 524288 { result.proof = move a }
+        else if name == bundle { result.items.insert(0,move a) ?? return Release {} }
+        else if name.ends_with("-windows-x64.zip") && !name.contains("SDK") { result.items.push(move a) }
+    }
+    if result.items.is_empty() || result.items[0].name != bundle || result.proof.url.is_empty() { return Release {} }
+    move result
+}
+
+priv fn publisher_proof(curl: str, ix: u64, r: Release, a: Asset) -> bool needs { std.sys.Process } {
+    let proof = asset_bytes(curl,r.proof)
+    if proof.is_empty() { return false }
+    if ix == 0 {
+        let text = proof.to_str() ?? return false
+        for line in text.lines() {
+            if line.trim() == "${a.digest}  ${a.name}" || line.trim() == "${a.digest} *${a.name}" { return true }
+        }
+        return false
+    }
+    let manifest = std.json.Value.parse_bytes(proof.view_of()) ?? return false
+    let z = get(manifest,"zip")
+    field(manifest,"name") == "ViceHook" && field(manifest,"version") == r.version &&
+        field(z,"name") == a.name && field(z,"url") == a.url && field(z,"sha256") == a.digest &&
+        (get(z,"size").as_u64() ?? 0) == a.bytes
+}
+
+priv fn engine_file(base: str, a: Asset) -> str { "$base/Telechargements/${a.name}" }
+
+priv fn retrieve(curl: str, base: str, ix: u64, expected: Asset) -> str needs { std.sys.Process, std.sys.Fs } {
+    let r = release_info(curl,ix)
+    for a in r.items {
+        if a.name != expected.name || a.digest != expected.digest { continue }
+        if !publisher_proof(curl,ix,r,a) { return "Manifeste de l’éditeur invalide ou indisponible" }
+        let path = engine_file(base,a)
+        if exists(path) {
+            if path_hash(path) == a.digest { return "Archive déjà présente et vérifiée · ${a.name}" }
+            return "Fichier local différent · aucun écrasement"
+        }
+        let data = asset_bytes(curl,a)
+        if data.is_empty() { return "Échec réseau ou empreinte incorrecte · ${a.name}" }
+        let _ = zip.Archive.from_bytes_with(data.view_of(),LIMITS) ?? return "ZIP illisible ou hors limites"
+        std.sys.Fs.make_dir_all("$base/Telechargements") ?? return "Dossier inaccessible"
+        if !write_new(path,data.view_of()) || path_hash(path) != a.digest { return "Échec de vérification du fichier local" }
+        return "Téléchargement vérifié · ${a.name}"
+    }
+    "Publication modifiée ou indisponible · actualiser les versions"
+}
+
+priv fn refresh_engines(mut s: State) -> str needs { std.sys.Fs, std.sys.Process } {
+    let count: u64 = 0
+    for i in 0..2u64 {
+        s.checked[i] = false
+        let r = release_info(s.curl,i)
+        if r.items.is_empty() { continue }
+        let bytes = std.bytes.of_str(std.json.encode(r))
+        std.sys.Fs.write_atomic("${s.base}/Donnees/moteur-$i.json",bytes.view_of()) ?? continue
+        s.checked[i] = true
+        count += 1
+        s.engines[i] = move r
+    }
+    "$count / 2 publications actualisées"
+}
+
+priv fn engine_cache(mut s: State) needs { std.sys.Fs } {
+    s.downloads.clear()
+    for i in 0..2u64 {
+        let raw = read_small("${s.base}/Donnees/moteur-$i.json",65536)
+        let r = std.json.decode<Release>(raw) ?? continue
+        for a in r.items {
+            if !safe_parts(a.name) || a.name.contains("/") || !a.name.ends_with(".zip") { continue }
+            if exists(engine_file(s.base,a)) { s.downloads.push(a.name.clone()) }
+        }
+        s.engines[i] = move r
+    }
+}

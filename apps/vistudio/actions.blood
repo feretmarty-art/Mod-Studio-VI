@@ -1,0 +1,166 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv fn switch_profile(mut s: State, path: str) needs { std.sys.Fs } {
+    if !path.is_empty() {
+        if exists("$path/suspect_native.dll") && exists("$path/suspect-native.exe") {
+            notice(mut s,"Choisis le dossier de la partie deux niveaux au-dessus de native/native")
+            return
+        }
+        if !(directory("$path/mods") || directory("$path/plugins")) {
+            notice(mut s,"Choisis la racine qui contient mods ou plugins")
+            return
+        }
+        if !s.prefs.profiles.contains(path) { s.prefs.profiles.push(path.clone()) }
+    }
+    s.prefs.root = path.clone()
+    s.plan = Plan {}
+    s.paths.clear()
+    reload(mut s)
+    go(mut s,4)
+    notice(mut s,"Profil sélectionné · inventaire actualisé")
+}
+
+priv fn inspect_paths(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let root = active_root(s)
+    let prepared = prepare(root,s.paths,s.target)
+    complete_manifest(s,mut prepared)
+    s.plan = move prepared
+    preflight(s.base,mut s.plan)
+    if s.tab != 22 { s.back = if s.tab > 20 { 4 } else { s.tab } }
+    s.tab = 22
+    s.offset = 0
+    s.note = ""
+}
+
+priv fn apply_plan(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    if s.tab != 22 || !s.plan.armed || active_root(s) != s.plan.record.root { return }
+    if !stopped() { notice(mut s,"Fermer le jeu et le lanceur puis réessayer. Contrôle des processus requis."); return }
+    if plan_expired(s.planned_at,std.sys.Clock.now()) {
+        s.plan.armed = false
+        notice(mut s,"Aperçu expiré après 15 minutes. Relancer l’analyse.")
+        return
+    }
+    let msg = commit(s.base,mut s.plan)
+    s.plan = Plan {}
+    s.paths.clear()
+    reload(mut s)
+    go(mut s,10)
+    notice(mut s,msg)
+}
+
+priv fn change_status(mut s: State, ix: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if s.tab != 24 || s.choice != ix || ix >= s.journals.len() { return }
+    if !stopped() { notice(mut s,"Fermer le jeu et le lanceur avant de modifier le profil"); return }
+    let enable = s.journals[ix].state != "actif"
+    let msg = deploy(s.base,mut s.journals[ix],enable)
+    reload(mut s)
+    go(mut s,10)
+    notice(mut s,msg)
+}
+
+priv fn update(mut s: State, move event: Msg) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, ui.desktop.Host } {
+    match move event {
+        .Schedule(n) => {
+            if s.private_mode { notice(mut s,"Quitter la session privée pour enregistrer la fréquence"); return }
+            s.schedule = n
+            save_schedule(s)
+        }
+        .AutoQueue => { if !s.private_mode { s.autoqueue = !s.autoqueue; save_schedule(s) } }
+        .Part(i) => { if i > 0 && i < PARTS.len() { s.parts[i] = !s.parts[i] } }
+        .PrepareEngine(i) => {
+            if i >= 2 { return }
+            let path = engine_root(s.base,i)
+            let sub = if i == 0 { "plugins" } else { "mods" }
+            if !directory("${s.base}/Laboratoire") || (exists(path) && !directory(path)) { notice(mut s,"Laboratoire non disponible"); return }
+            std.sys.Fs.make_dir_all("$path/$sub") ?? { notice(mut s,"Création du laboratoire impossible"); return }
+            switch_profile(mut s,path)
+            if active_root(s) != path { return }
+            s.plan = prepare_engine(s,i)
+            s.planned_at = std.sys.Clock.now()
+            s.tab = 22
+            s.back = 7
+            s.note = ""
+        }
+        .Logs => { let report = log_report(s); panel(mut s,"Analyse des journaux",report) }
+        .Lab(vise) => {
+            let folder = if vise { "VISE" } else { "ViceHook" }
+            let path = "${s.base}/Laboratoire/$folder"
+            let sub = if vise { "plugins" } else { "mods" }
+            std.sys.Fs.make_dir_all("$path/$sub") ?? { notice(mut s,"Impossible de créer le laboratoire"); return }
+            switch_profile(mut s,path)
+        }
+        .DropQueue(i) => { let _ = s.prefs.queue.remove(i) ?? return; results(mut s) }
+        .Favorite(i) => { toggle(mut s.prefs.favorites,s.catalog.mods[i].id); results(mut s) }
+        .Follow(i) => toggle(mut s.prefs.authors,s.catalog.mods[i].author)
+        .Pin(i) => toggle(mut s.prefs.pinned,s.catalog.mods[i].id)
+        .Queue(i) => { toggle(mut s.prefs.queue,s.catalog.mods[i].id); results(mut s) }
+        .Resolve(i) => {
+            include_deps(s.catalog,mut s.prefs.queue,s.catalog.mods[i].id)
+            go(mut s,3)
+            notice(mut s,"Dépendances déclarées ajoutées · vérifier les versions minimales")
+        }
+        .Clear => { s.prefs.queue.clear(); results(mut s) }
+        .CheckQueue => { let text = plan_queue(mut s); notice(mut s,text) }
+        .Updates => { let text = update_candidates(mut s); go(mut s,3); notice(mut s,text) }
+        .Fetch(i) => { let text = download(mut s,i); notice(mut s,text) }
+        .SaveList => {
+            let text = export_text(s.base,Export { name: "Collection", suffix: "json" },list_export(s))
+            notice(mut s,text)
+        }
+        .Target(target) => { s.target = move target; inspect_paths(mut s) }
+        .Arm => s.plan.armed = true
+        .Install => apply_plan(mut s)
+        .Cancel => { s.plan = Plan {}; s.paths.clear(); s.tab = s.back; s.offset = 0; s.note = ""; if s.tab <= 3 { results(mut s) } }
+        .Switch(path) => switch_profile(mut s,path)
+        .Rescan => { s.offset = 0; reload(mut s); notice(mut s,"Inventaire actualisé") }
+        .Reveal(path) => { ui.desktop.reveal_file(path.replace("/","\\")) ?? { notice(mut s,"Ouverture impossible"); return } }
+        .OpenFolder => {
+            let path = active_root(s)
+            ui.desktop.reveal_file(path.replace("/","\\")) ?? { notice(mut s,"Dossier indisponible"); return }
+        }
+        .Export => {
+            let text = export_text(s.base,Export { name: "Diagnostic", suffix: "txt" },summary(s))
+            notice(mut s,text)
+        }
+        .Toggle(i) => change_status(mut s,i)
+        .Audit => { let report = check_copies(s); panel(mut s,"Vérification des copies",report) }
+        .ShowFile(rel) => {
+            let root = active_root(s)
+            read_file(mut s,"$root/$rel",rel)
+        }
+        .Simulate => { let text = performance(s); panel(mut s,"Analyse FPS",text) }
+        .Compact => s.prefs.compact = !s.prefs.compact
+        .Private => {
+            if s.private_mode { s.prefs = std.mem.replace(mut s.previous, Prefs {}) }
+            else { s.previous = std.mem.replace(mut s.prefs, Prefs {}) }
+            s.private_mode = !s.private_mode
+            s.paths.clear()
+            s.plan = Plan {}
+            reload(mut s)
+            results(mut s)
+        }
+        .Collection => {
+            if !s.collection.is_empty() && !s.prefs.queue.is_empty() && !s.collection.contains("|") {
+                s.prefs.collections.push("${s.collection}|${list_export(s)}")
+                s.collection = ""
+                notice(mut s,"Collection enregistrée")
+            }
+        }
+        .LoadCollection(i) => {
+            let data = s.prefs.collections[i].split("|")
+            if data.len() == 2 { let msg = read_selection(mut s,data[1]); notice(mut s,msg) }
+        }
+        .DeleteCollection(i) => { let _ = s.prefs.collections.remove(i) ?? "" }
+        .Snapshot => { let text = checkpoint(s,false); panel(mut s,"Point de référence",text) }
+        .CompareFiles => { reload(mut s); let text = checkpoint(s,true); panel(mut s,"Écarts depuis la capture",text) }
+        .Checkpoint => { let text = summary(s); panel(mut s,"Rapport local",text) }
+    }
+}
+
+priv fn dispatch(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, ui.desktop.Host } {
+    let previewed = match msg { .Target(_) | .Fetch(_) | .CheckQueue => true, _ => false }
+    update(mut s, move msg)
+    if previewed && s.tab == 22 { s.planned_at = std.sys.Clock.now() }
+    if !s.private_mode && !save_prefs(s.base,s.prefs) { s.note = "Échec d’enregistrement des préférences" }
+}

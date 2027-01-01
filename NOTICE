@@ -1,0 +1,26 @@
+Mod Studio VI
+Copyright (C) 2026 Aktarus
+Official project: https://github.com/feretmarty-art/Mod-Studio-VI
+
+This program is free software. You can redistribute it and/or modify it
+under the terms of the GNU General Public License version 3 only, as
+published by the Free Software Foundation. For the original material of
+Mod Studio VI the applicable additional terms under GPLv3 section 7 are
+in ADDITIONAL-TERMS.md. The complete GPLv3 text is in LICENSE.
+
+This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY, to the extent permitted by applicable law.
+See sections 15 through 17 of the GNU General Public License for details.
+
+See THIRD-PARTY.md and Licences/ for material under separate terms.
+This notice does not grant any rights in GTA VI, game data or third-party
+mods. Mod Studio VI is an independent project.
+
+If you did not receive a copy of GPLv3, see https://www.gnu.org/licenses/gpl-3.0.html.
+
+For formats without source comments, this notice accompanies the original
+project material, if any, in apps/vistudio/studio.ico, interface/package.json
+and interface/package-lock.json. GPL version 3 only and the terms in
+ADDITIONAL-TERMS.md apply to that original material to the extent of the
+licensor's rights. They do not change the licence of any referenced package,
+third-party data, generated metadata or other third-party material.

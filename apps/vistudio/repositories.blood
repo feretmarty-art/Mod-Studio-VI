@@ -1,0 +1,64 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv fn repo_name(address: str) -> str {
+    let origin = "https://github.com/"
+    if !address.starts_with(origin) || address.len() > 164 { return "" }
+    let parts = address[origin.len()..].clone().split("/")
+    if parts.len() < 2 || parts.len() > 3 || (parts.len() == 3 && !parts[2].is_empty()) { return "" }
+    for i in 0..2u64 {
+        let name = parts[i]
+        if !safe_parts(name) || name.starts_with("-") || name.ends_with(".git") { return "" }
+        for j in 0..name.len() {
+            let b = name.byte(j)
+            if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 { continue }
+            return ""
+        }
+    }
+    "${parts[0]}/${parts[1]}"
+}
+
+priv fn repo_release(curl: str, repo: str) -> Release needs { std.sys.Process } {
+    if repo.is_empty() || repo_name("https://github.com/$repo") != repo { return Release {} }
+    let b = fetch(curl,"https://api.github.com/repos/$repo/releases/latest",2097152)
+    let doc = std.json.Value.parse_bytes(b.view_of()) ?? return Release {}
+    if (get(doc,"draft").as_bool() ?? true) || (get(doc,"prerelease").as_bool() ?? true) { return Release {} }
+    let tag = field(doc,"tag_name")
+    if !safe_parts(tag) || tag.contains("/") { return Release {} }
+    let prefix = "https://github.com/$repo/releases/download/$tag/"
+    let result = Release { version: tag.clone(), date: day(field(doc,"published_at")) }
+    let rows = get(doc,"assets")
+    for i in 0..std.num.min(200u64,rows.len()) {
+        let .Some(row) = rows.at_view(i) else { continue }
+        let name = field(row,"name")
+        let url = field(row,"browser_download_url")
+        let hash = field(row,"digest")
+        let bytes = get(row,"size").as_u64() ?? 0
+        if bytes == 0 || bytes > 134217728 || !safe_parts(name) || name.contains("/") || !std.text.lower(name).ends_with(".zip") { continue }
+        if url != "$prefix$name" || !hash.starts_with("sha256:") || hash.len() != 71 { continue }
+        result.items.push(Asset { name: name.clone(), url: url.clone(), digest: std.text.lower(hash[7..]), bytes: bytes })
+    }
+    move result
+}
+
+priv fn repo_download(s: State, pos: u64) -> str needs { std.sys.Fs, std.sys.Process } {
+    if pos >= s.publication.items.len() { return "Vérifier la publication avant de la télécharger" }
+    let old = s.publication.items[pos]
+    let current = repo_release(s.curl,s.repo)
+    for a in current.items {
+        if a.name != old.name || a.url != old.url || a.bytes != old.bytes || a.digest != old.digest { continue }
+        let dir = "${s.base}/Telechargements/${s.repo}"
+        std.sys.Fs.make_dir_all(dir) ?? return "Impossible de créer le répertoire de téléchargement"
+        let path = "$dir/${a.name}"
+        if exists(path) {
+            if path_hash(path) == a.digest { return "Archive présente et vérifiée · ${a.name}" }
+            return "Nom de fichier déjà utilisé · aucun remplacement"
+        }
+        let bytes = asset_bytes(s.curl,a)
+        if bytes.is_empty() { return "Téléchargement ou vérification du SHA-256 en échec" }
+        let _ = zip.Archive.from_bytes_with(bytes.view_of(),LIMITS) ?? return "Archive invalide ou hors limites"
+        if !write_new(path,bytes.view_of()) || path_hash(path) != a.digest { return "Échec de l’enregistrement" }
+        return "ZIP vérifié · Telechargements/${s.repo}/${a.name}"
+    }
+    "La publication a changé ou est indisponible. Relancer la recherche."
+}

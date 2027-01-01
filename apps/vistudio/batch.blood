@@ -1,0 +1,172 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+/// Use only the publication recipe attached to the verified catalog.
+priv fn can_download(m: Mod) -> bool {
+    m.source == "aVIary" && m.direct && m.url.starts_with("https://github.com/") &&
+        std.text.lower(m.url).ends_with(".zip") && m.hash.len() == 64 && m.size <= 134217728
+}
+
+priv fn mark_publication(mut plan: Plan, start: u64, m: Mod) {
+    for i in start..plan.record.items.len() {
+        plan.record.items[i].origin = m.id.clone()
+        plan.record.items[i].release = m.release.clone()
+    }
+}
+
+priv fn plan_queue(mut s: State, single: str = "") -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let plan = Plan {}
+    plan.record.root = active_root(s)
+    let queue: Vec<str> = []
+    if single.is_empty() { queue = s.prefs.queue.clone() } else { queue.push(single.clone()) }
+    if queue.is_empty() { return "File vide" }
+    if s.profile.hybrid.ready {
+        let first = queue[0].clone()
+        include_deps(s.catalog,mut queue,first)
+    }
+    if queue.len() > 40 { return "Un lot contient au maximum 40 paquets" }
+    plan.record.title = "File · ${queue.len()} références"
+    append_packages(s,mut plan,queue)
+    if plan.record.items.is_empty() && plan.errors.is_empty() { plan.errors.push("Aucun fichier supplémentaire à créer") }
+    preflight(s.base,mut plan)
+    s.plan = move plan
+    s.back = if single.is_empty() { 3 } else { 1 }
+    s.paths.clear()
+    s.tab = 22
+    s.offset = 0
+    "Contrôle de la file terminé"
+}
+
+priv fn plan_expired(then: u64, now: u64) -> bool {
+    now < then || now - then >= 900000000000
+}
+
+priv fn update_candidates(mut s: State) -> str {
+    let n: u64 = 0
+    for j in s.journals {
+        if j.state != "actif" || j.digest.is_empty() { continue }
+        for m in s.catalog.mods {
+            if m.title != j.title || m.hash == j.digest || !can_download(m) || s.prefs.pinned.contains(m.id) { continue }
+            if !s.prefs.queue.contains(m.id) { s.prefs.queue.push(m.id.clone()); n += 1 }
+            break
+        }
+    }
+    "$n candidats ajoutés · vérifier les versions avant toute modification"
+}
+
+priv fn installed_release(s: State, m: Mod) -> bool needs { std.sys.Fs } {
+    for j in s.journals {
+        if j.state != "actif" && j.state != "partiel" { continue }
+        let found = false
+        let good = for e in j.items {
+            if e.origin != m.id && !(e.origin.is_empty() && !m.hash.is_empty() && j.digest == m.hash) { continue }
+            found = true
+            if inactive(j,e) || (j.digest != m.hash && e.release != m.release) || !clean_parents(j.root,e.rel) || path_hash("${j.root}/${e.rel}") != e.digest { break false }
+        } else { true }
+        if found && good { return true }
+    }
+    false
+}
+
+priv fn complete_manifest(s: State, mut plan: Plan) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !s.profile.hybrid.ready || !plan.errors.is_empty() || plan.manifest_deps.is_empty() { return }
+    let queue: Vec<str> = []
+    for dep in plan.manifest_deps { include_deps(s.catalog,mut queue,dep) }
+    append_packages(s,mut plan,queue)
+}
+
+priv fn append_packages(s: State, mut plan: Plan, ids: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let queue = ids.clone()
+    let start = std.sys.Clock.now()
+    let total: u64 = 0
+    loop {
+        let n = queue.len()
+        total = append_round(s,mut plan,queue,total,start)
+        if !s.profile.hybrid.ready || !plan.errors.is_empty() { return }
+        for dep in plan.manifest_deps {
+            if !queue.contains(dep) { include_deps(s.catalog,mut queue,dep) }
+            if queue.len() > 40 { plan.errors.push("Limite de 40 paquets dépassée"); return }
+        }
+        for conflict in plan.manifest_conflicts {
+            if queue.contains(conflict) || conflict == "vise" || conflict == "vicehook" { plan.errors.push("Conflit déclaré · $conflict"); return }
+        }
+        if queue.len() == n { return }
+    }
+}
+
+priv fn append_round(s: State, mut plan: Plan, queue: Vec<str>, previous: u64, started: u64) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if queue.len() > 40 { plan.errors.push("Limite de 40 paquets dépassée"); return previous }
+    let package_ids: Vec<str> = []
+    for id in queue { if id != "vicehook" && id != "vise" { package_ids.push(id.clone()) } }
+    for issue in issues(s.catalog,package_ids) { if issue.starts_with("Touche partagée") { plan.notes.push(issue.clone()) } }
+    let selected: Vec<u64> = []
+    let total = previous
+    for id in queue {
+        if s.profile.hybrid.ready && (id == "vise" || id == "vicehook" || !runtime_path(id).is_empty()) {
+            continue
+        }
+        if one_of(id,"|vise|vicehook|vicelua|viceluau|vicemenu|") {
+            let present = for file in s.profile.files {
+                let name = std.text.lower(leaf(file.rel))
+                if (id == "vise" && name == "vise_core.dll") || name == "$id.dll" || name == "$id.asi" { break true }
+            } else { false }
+            if !present && !s.prefs.root.is_empty() && !s.prefs.root.starts_with("${s.base}/Laboratoire/") { plan.errors.push("Moteur à installer séparément · $id") }
+            plan.notes.push("$id · moteur exclu du lot, vérifier sa version")
+            continue
+        }
+        let i = find_mod(s.catalog,id)
+        if i >= s.catalog.mods.len() { plan.errors.push("Référence absente · $id"); continue }
+        let m = s.catalog.mods[i]
+        let staged = for entry in plan.record.items { if entry.origin == id { break true } } else { false }
+        if staged { continue }
+        if installed_release(s,m) { plan.notes.push("Déjà géré · $id"); continue }
+        if !can_download(m) {
+            plan.errors.push("À vérifier manuellement · $id")
+            continue
+        }
+        for other in m.conflicts {
+            if queue.contains(other) { plan.errors.push("Conflit · $id et $other") }
+        }
+        for dep in m.deps {
+            if s.profile.hybrid.ready && (dep == "vise" || dep == "vicehook" || !runtime_path(dep).is_empty()) {
+                declared(mut plan,dep,true)
+                continue
+            }
+            if !queue.contains(dep) { plan.errors.push("Dépendance absente de la file · $dep") }
+        }
+        for req in m.requirements {
+            let split = req.split(" ≥ ")
+            if split.len() != 2 { continue }
+            if s.profile.hybrid.ready && (split[0] == "vise" || split[0] == "vicehook" || !runtime_path(split[0]).is_empty()) { continue }
+            if one_of(split[0],"|vise|vicehook|vicelua|viceluau|vicemenu|") {
+                plan.notes.push("Contrôle manuel · $req")
+                continue
+            }
+            let k = find_mod(s.catalog,split[0])
+            if k >= s.catalog.mods.len() || version_rank(s.catalog.mods[k].release,split[1]) < 0 { plan.errors.push("Version minimale · $req") }
+        }
+        if m.size == 0 || total + m.size > 536870912 { plan.errors.push("Lot trop volumineux ou taille absente"); break }
+        total += m.size
+        selected.push(i)
+    }
+    if plan.errors.is_empty() {
+        for i in selected {
+            if std.sys.Clock.now() - started > 60000000000 { plan.errors.push("Délai dépassé · diviser la file"); break }
+            let m = s.catalog.mods[i]
+            let bytes = fetch(s.curl,m.url,m.size)
+            if bytes.len() != m.size || fingerprint(bytes.view_of()) != m.hash {
+                plan.errors.push("Téléchargement ou empreinte en échec · ${m.title}")
+                break
+            }
+            plan.notes.push("${m.title} · ${m.release} · SHA-256 vérifié")
+            if selected.len() == 1 && plan.record.items.is_empty() { plan.record.digest = m.hash.clone(); plan.record.title = m.title.clone() }
+            else { plan.record.digest = "" }
+            engine_minimum(mut plan,s.profile.hybrid,m)
+            let start = plan.record.items.len()
+            inspect(mut plan,bytes.view_of(),"auto",m.rules,catalog_host(m))
+            mark_publication(mut plan,start,m)
+            if !plan.errors.is_empty() { break }
+        }
+    }
+    total
+}

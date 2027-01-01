@@ -1,0 +1,230 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+@derive(std.Json)
+priv struct Trial {
+    id: str = ""
+    root: str = ""
+    when: str = ""
+    candidates: Vec<Binding> = []
+    digest: str = ""
+    automatic: Vec<str> = []
+    archive: str = ""
+    verified: bool = false
+    inspected: bool = false
+    route: str = ""
+    count: u64 = 0
+    paths: Vec<str> = []
+    additions: Vec<str> = []
+    keys: Vec<str> = []
+    deps: Vec<str> = []
+    conflicts: Vec<str> = []
+    blocked: Vec<str> = []
+    review: Vec<str> = []
+}
+
+priv fn engine_name(vise: bool, hook: bool) -> str {
+    if vise && hook { "VISE + ViceHook" } else if vise { "VISE" } else if hook { "ViceHook" } else { "" }
+}
+
+priv fn engine_char(c: u8) -> bool { (c >= 97 && c <= 122) || (c >= 48 && c <= 57) }
+
+priv fn mentions_engine(text: str, key: str) -> bool {
+    let start: u64 = 0
+    while start < text.len() {
+        let i = text.find_from(key,start) ?? return false
+        let end = i+key.len()
+        if (i == 0 || !engine_char(text.byte(i-1))) && (end == text.len() || !engine_char(text.byte(end))) { return true }
+        start = end
+    }
+    false
+}
+
+// Only declared requirements inform the installer. Text matches are display hints.
+priv fn describe_engine(mut m: Mod) {
+    let host = catalog_host(m)
+    let vise = host == "vise" || host == "both" || m.id == "vise" || runtime_path(m.id).starts_with("native/")
+    let hook = host == "vicehook" || host == "both" || m.id == "vicehook" || runtime_path(m.id).starts_with("mods/")
+    for dep in m.deps {
+        let path = runtime_path(dep)
+        if path.starts_with("native/") { vise = true }
+        if path.starts_with("mods/") { hook = true }
+    }
+    m.engine = engine_name(vise,hook)
+    if !m.engine.is_empty() {
+        m.basis = "Prérequis déclarés"
+        if m.id == "vicehook" || m.id == "vise" { m.basis = "Moteur" }
+        return
+    }
+    for r in m.rules {
+        let d = std.text.lower(r.dest)
+        if d.starts_with("plugins/") || d.starts_with("packages/") { vise = true }
+        if d.starts_with("mods/scripts/") || d.starts_with("mods/js/") { hook = true }
+    }
+    m.engine = engine_name(vise,hook)
+    if !m.engine.is_empty() { m.basis = "Dossiers de la publication · à confirmer"; return }
+    let clues = std.text.lower("${m.title} ${m.summary} ${m.how} ${m.details}").replace("vice hook","vicehook")
+    vise = mentions_engine(clues,"vise")
+    hook = mentions_engine(clues,"vicehook") || mentions_engine(clues,"viceluau") || mentions_engine(clues,"vicejs")
+    m.engine = if vise && hook { "VISE / ViceHook" } else { engine_name(vise,hook) }
+    m.basis = if !m.engine.is_empty() { "Mention dans la fiche · à confirmer" } else { "Aucun moteur déclaré" }
+}
+
+priv fn trial_constraints(mut result: Trial, h: Hybrid, m: Mod) {
+    result.keys = m.keys.clone()
+    result.deps = m.deps.clone()
+    result.conflicts = m.conflicts.clone()
+    if !h.ready {
+        result.blocked.push(if h.reason.is_empty() { "Choisir une partie avec le mode hybride configuré" } else { h.reason.clone() })
+        return
+    }
+    if m.id == "vise" || m.id == "vicehook" {
+        result.blocked.push("Composant principal · utiliser la page VISE & ViceHook")
+        return
+    }
+    let plan = Plan {}
+    engine_minimum(mut plan,h,m)
+    for error in plan.errors { result.blocked.push(error.clone()) }
+    for id in m.conflicts {
+        if id == "vise" || id == "vicehook" { result.blocked.push("Incompatible avec le moteur actif · $id") }
+    }
+}
+
+priv fn trial_archive(mut result: Trial, base: str, h: Hybrid, m: Mod, data: [u8]) needs { std.sys.Fs } {
+    let p = Plan {}
+    p.record.root = result.root.clone()
+    let rules: Vec<Rule> = []
+    if result.verified { rules = m.rules.clone() }
+    for dep in m.deps { declared(mut p,dep,h.ready) }
+    inspect(mut p,data,"auto",rules,catalog_host(m))
+    if p.record.items.is_empty() && p.errors.is_empty() { p.errors.push("Aucun fichier installable reconnu dans le ZIP") }
+    preflight(base,mut p)
+    for dep in p.manifest_deps { if !result.deps.contains(dep) { result.deps.push(dep.clone()) } }
+    for id in p.manifest_conflicts { if !result.conflicts.contains(id) { result.conflicts.push(id.clone()) } }
+    for key in p.manifest_keys { if !result.keys.contains(key) { result.keys.push(key.clone()) } }
+    for error in p.errors {
+        if result.blocked.len() >= 12 { result.blocked.push("Autres erreurs dans le ZIP"); break }
+        result.blocked.push(error.clone())
+    }
+    for e in p.support.additions { result.additions.push(e.rel.clone()) }
+    result.inspected = true
+    result.count = p.record.items.len()
+    let vise = false
+    let hook = false
+    let compatible = false
+    let targets: Vec<str> = []
+    let bindings = Profile {}
+    let budget: u64 = 16777216
+    for i in 0..p.record.items.len() {
+        let e = p.record.items[i]
+        let path = std.text.lower(e.rel)
+        targets.push(e.rel.clone())
+        if result.paths.len() < 12 { result.paths.push(e.rel.clone()) }
+        if compat_asi(leaf(path)) { compatible = true }
+        if path.ends_with(".asi") || path.ends_with(".lua") || path.ends_with(".luau") || path.ends_with(".js") || path.ends_with(".recipe") {
+            if path.starts_with("native/") { vise = true }
+            if path.starts_with("mods/") { hook = true }
+        }
+        if path.ends_with(".asi") && module_host(p.payloads[i].view_of()).is_empty() && !compat_asi(leaf(path)) && m.engine.is_empty() {
+            if !result.review.contains("Module ASI sans moteur identifiable") { result.review.push("Module ASI sans moteur identifiable") }
+        }
+        if e.size > 1048576 || e.size > budget || !(path.ends_with(".luau") || path.ends_with(".lua") || path.ends_with(".ini")) { continue }
+        budget -= e.size
+        let text = p.payloads[i].to_str() ?? continue
+        parse_controls(mut bindings,e.rel,text,e.digest)
+    }
+    for b in bindings.bindings {
+        if b.kind == "hex" || b.kind == "script" || b.kind.starts_with("ini") { result.candidates.push(b.clone()) }
+        if b.kind != "volume" && b.kind != "version" && !result.keys.contains(b.value) { result.keys.push(b.value.clone()) }
+    }
+    result.route = if compatible && !vise { "VISE via ViceHook" } else { engine_name(vise,hook) }
+    let guard = library_guard(result.root,targets,true)
+    if !guard.is_empty() { result.blocked.push(guard.clone()) }
+    if result.route.is_empty() && m.engine.is_empty() { result.review.push("Le contenu ne permet pas d’identifier un moteur") }
+}
+
+priv fn simulate_mod(s: State, m: Mod, local: str) -> Trial needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let result = Trial { id: m.id.clone(), root: active_root(s), when: std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() }) }
+    let h = s.profile.hybrid
+    trial_constraints(mut result,h,m)
+    if !h.ready || m.id == "vise" || m.id == "vicehook" { return move result }
+    let data: Vec<u8> = []
+    if !local.is_empty() {
+        if !std.text.lower(local).ends_with(".zip") { result.blocked.push("Sélectionner une archive ZIP"); return move result }
+        let raw = std.sys.Fs.read_regular_bounded_nofollow(local,536870912) ?? { result.review.push("ZIP illisible ou supérieur à 512 Mio"); return move result }
+        data = raw.into_vec()
+        result.archive = leaf(local)
+    } else if can_download(m) {
+        data = fetch(s.curl,m.url,134217728)
+        if data.is_empty() { result.review.push("ZIP indisponible · réessayer ou choisir le fichier local"); return move result }
+        result.archive = "ZIP du catalogue"
+    } else {
+        result.review.push("Fiche seule · choisir le ZIP du mod pour contrôler ses fichiers")
+        return move result
+    }
+    if !m.hash.is_empty() {
+        if fingerprint(data.view_of()) != m.hash || (m.size > 0 && m.size != data.len()) {
+            result.blocked.push("L’archive ne correspond pas à la publication sélectionnée")
+            return move result
+        }
+        result.verified = true
+    } else { result.review.push("Archive locale sans empreinte publiée · correspondance avec la fiche à vérifier") }
+    result.digest = fingerprint(data.view_of())
+    trial_archive(mut result,s.base,h,m,data.view_of())
+    let queue = result.deps.clone()
+    if !queue.is_empty() {
+        let first = queue[0].clone()
+        include_deps(s.catalog,mut queue,first)
+    }
+    for id in queue {
+        if id == "vise" || id == "vicehook" || !runtime_path(id).is_empty() { continue }
+        let k = find_mod(s.catalog,id)
+        if k >= s.catalog.mods.len() || !can_download(s.catalog.mods[k]) { continue }
+        if !installed_release(s,s.catalog.mods[k]) {
+            result.automatic.push(id.clone())
+            for key in s.catalog.mods[k].keys { if !result.keys.contains(key) { result.keys.push(key.clone()) } }
+            for other in s.catalog.mods[k].conflicts { if !result.conflicts.contains(other) { result.conflicts.push(other.clone()) } }
+        }
+    }
+    move result
+}
+
+@derive(std.Json)
+priv struct EngineHint {
+    id: str = ""
+    engine: str = ""
+    basis: str = ""
+}
+
+priv fn read_hint(id: str, body: str, french: bool) -> EngineHint {
+    let hint = EngineHint { id: id.clone() }
+    let raw = if french { between(body,"class=\"mod-requirements\"","</h2>") } else { body.clone() }
+    let text = std.text.lower(raw).replace("vice hook","vicehook")
+    let vise = mentions_engine(text,"vise")
+    let hook = mentions_engine(text,"vicehook") || mentions_engine(text,"viceluau") || mentions_engine(text,"vicejs")
+    hint.engine = if vise && hook { "VISE / ViceHook" } else { engine_name(vise,hook) }
+    if !hint.engine.is_empty() { hint.basis = if french { "Prérequis sur GTA6-Mods.fr" } else { "Mention dans le README · à confirmer" } }
+    move hint
+}
+
+priv fn lookup_engine(s: State, id: str) -> EngineHint needs { std.sys.Process } {
+    let empty = EngineHint { id: id.clone() }
+    let k = find_mod(s.catalog,id)
+    if s.private_mode || k >= s.catalog.mods.len() { return move empty }
+    let m = s.catalog.mods[k]
+    let french = m.source == "GTA6-Mods.fr" && id.starts_with("fr:")
+    let url = ""
+    if french {
+        let slug = id[3..]
+        if !safe_parts(slug) || slug.contains("/") || slug.contains("#") || slug.contains("%") { return move empty }
+        url = "https://gta6-mods.fr/en/$slug/"
+        if url != m.page { return move empty }
+    } else {
+        let repo = repo_name(m.page)
+        if repo.is_empty() { return move empty }
+        url = "https://raw.githubusercontent.com/$repo/HEAD/README.md"
+    }
+    let raw = fetch(s.curl,url,4194304,8)
+    let body = raw.to_str() ?? return move empty
+    read_hint(id,body,french)
+}

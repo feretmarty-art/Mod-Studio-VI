@@ -1,0 +1,238 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv const KEY: [u8; 32] = [
+    40,172,59,218,238,135,133,80,91,206,28,16,221,29,137,161,
+    239,180,66,171,69,164,58,97,107,136,220,183,90,166,32,243,
+]
+
+@derive(std.Json)
+priv struct Rule { source: str, dest: str }
+
+@derive(std.Json)
+priv struct Mod {
+    summary_en: str = ""
+    details_en: str = ""
+    how_en: str = ""
+    engine: str = ""
+    basis: str = ""
+    photos: Vec<str> = []
+    details: str = ""
+    how: str = ""
+    source: str = "aVIary"
+    rules: Vec<Rule> = []
+    direct: bool = false
+    requirements: Vec<str> = []
+    id: str
+    title: str
+    author: str
+    category: str
+    page: str
+    summary: str
+    release: str = ""
+    published: str = ""
+    date: str = ""
+    url: str = ""
+    hash: str = ""
+    size: u64 = 0
+    deps: Vec<str> = []
+    conflicts: Vec<str> = []
+    keys: Vec<str> = []
+    search: str = ""
+}
+
+priv struct Catalog {
+    date: str = ""
+    mods: Vec<Mod> = []
+    status: str = "Catalogue absent"
+}
+
+priv fn get(v: std.json.Value, key: str) -> std.json.Value {
+    v.get(key) ?? .Null
+}
+
+priv fn field(v: std.json.Value, key: str) -> str {
+    let .Some(node) = v.get_view(key) else { return "" }
+    node.as_str() ?? ""
+}
+
+priv fn strings(v: std.json.Value, key: str) -> Vec<str> {
+    let result: Vec<str> = []
+    let .Some(list) = v.get_view(key) else { return [] }
+    for i in 0..list.len() {
+        let .Some(node) = list.at_view(i) else { continue }
+        if node.is_str() { result.push(node.as_str() ?? "") }
+        else if !field(node, "id").is_empty() && !(get(node, "optional").as_bool() ?? false) {
+            result.push(field(node, "id"))
+        }
+    }
+    move result
+}
+
+priv fn localize(v: std.json.Value) -> str {
+    let fr = field(v, "fr")
+    if fr.is_empty() { field(v, "en") } else { move fr }
+}
+
+priv fn cat_name(raw: str) -> str {
+    match raw {
+        "fun" | "gameplay" => "Gameplay", "vehicles" => "Véhicules", "launchers" | "hooks" | "fixes" | "tools" => "Outils",
+        "characters" => "Personnages", "menus" => "Menus", "music" => "Audio",
+        "camera" => "Caméra", "weapons" => "Armes", "multiplayer" | "coop" => "Coop",
+        _ => "Divers"
+    }
+}
+
+priv fn version_rank(a: str, b: str) -> i32 {
+    let left = a.replace("-win.",".").replace("-alpha","").replace("build-","").split(".")
+    let right = b.replace("-win.",".").replace("-alpha","").replace("build-","").split(".")
+    for i in 0..std.num.max(left.len(), right.len()) {
+        let x = if i < left.len() { std.num.parse_u64(left[i]) ?? 0 } else { 0u64 }
+        let y = if i < right.len() { std.num.parse_u64(right[i]) ?? 0 } else { 0u64 }
+        if x > y { return 1 }
+        if x < y { return -1 }
+    }
+    if a.ends_with("-alpha") != b.ends_with("-alpha") { return if a.ends_with("-alpha") { -1 } else { 1 } }
+    0
+}
+
+priv fn card(obj: std.json.Value) -> Mod {
+    let cats = strings(obj, "category")
+    let category = if cats.is_empty() { "Divers" } else { cat_name(cats[0]) }
+    let m = Mod {
+        photos: strings(obj,"images"), details: cut(localize(get(obj,"description")),6000), how: cut(localize(get(obj,"how_to_use")),3000)
+        id: field(obj, "id"), title: field(obj, "name"), author: field(obj, "author")
+        category: move category, summary: localize(get(obj, "summary"))
+        page: field(obj, "homepage"), deps: strings(obj, "requires")
+        conflicts: strings(obj, "conflicts"), keys: strings(get(obj, "claims"), "hotkeys")
+    }
+    let summary = field(get(obj,"summary"),"en")
+    let details = cut(field(get(obj,"description"),"en"),6000)
+    let how = cut(field(get(obj,"how_to_use"),"en"),3000)
+    if summary != m.summary { m.summary_en = summary.clone() }
+    if details != m.details { m.details_en = move details }
+    if how != m.how { m.how_en = move how }
+    if obj.get_view("versions") is .Some(versions) {
+        for i in 0..versions.len() {
+            let .Some(v) = versions.at_view(i) else { continue }
+            let published = day(field(v,"released"))
+            if published.len() == 10 && !published.starts_with("1970-") && (m.published.is_empty() || std.Ord.cmp(published,m.published) is .Less) { m.published = published.clone() }
+            let ver = field(v, "version")
+            let channel = field(v, "channel")
+            let win = m.id == "vi-interiors" && ver.contains("-win.")
+            let special = (m.id == "kerosene" && ver.ends_with("-alpha")) || (m.id == "vicore" && ver.starts_with("build-"))
+            if (ver.contains("-") && !win && !special) || (get(v, "prerelease").as_bool() ?? false) { continue }
+            if !(get(v,"available").as_bool() ?? true) || (get(v,"withdrawn").as_bool() ?? false) { continue }
+            if !channel.is_empty() && channel != "release" && channel != "stable" { continue }
+            if !m.release.is_empty() && version_rank(ver.replace("-win.","."), m.release.replace("-win.",".")) <= 0 { continue }
+            let asset = get(v, "asset")
+            m.release = ver.clone()
+            m.date = field(v, "released")
+            m.url = field(asset, "url")
+            m.hash = std.text.lower(field(asset, "sha256"))
+            m.size = get(asset, "size").as_u64() ?? 0
+            m.deps = if get(v,"requires").is_array() { strings(v,"requires") } else { strings(obj,"requires") }
+            m.conflicts = if get(v,"conflicts").is_array() { strings(v,"conflicts") } else { strings(obj,"conflicts") }
+            let req = if get(v,"requires").is_array() { get(v,"requires") } else { get(obj,"requires") }
+            m.requirements.clear()
+            for k in 0..req.len() {
+                let .Some(dep) = req.at_view(k) else { continue }
+                let min = field(dep,"min")
+                if !min.is_empty() && !(get(dep,"optional").as_bool() ?? false) {
+                    m.requirements.push("${field(dep,"id")} ≥ $min")
+                }
+            }
+            let rules = get(v,"install")
+            m.rules.clear()
+            m.direct = rules.len() > 0 && rules.len() <= 3500 && get(v,"installer").is_null()
+            for k in 0..rules.len() {
+                let .Some(r) = rules.at_view(k) else { m.direct = false; break }
+                let f = field(r,"from").replace("\\","/")
+                let to = field(r,"to")
+                if f.is_empty() || !to.ends_with("/") || !(to.starts_with("{mods}/") || to.starts_with("{exe}/")) ||
+                    !get(r,"program").is_null() || !get(r,"web").is_null() {
+                    m.direct = false
+                    break
+                }
+                let dir = to.replace("{mods}/","mods/").replace("{exe}/","")
+                if !legal("${dir}probe.txt") { m.direct = false; break }
+                m.rules.push(Rule { source: move f, dest: move dir })
+            }
+        }
+    }
+    if one_of(m.id,"|vise|vicehook|vicelua|viceluau|vicemenu|") { m.direct = false }
+    m.search = std.text.lower("${m.title} ${m.id} ${m.author} ${m.category} ${m.page} ${m.summary} ${std.text.join(m.deps, " ")}")
+    move m
+}
+
+priv fn verify_catalog(raw: [u8], sig: str) -> Catalog {
+    let bad = Catalog { status: "Signature aVIary invalide" }
+    let bytes = std.bytes.of_str(sig.trim())
+    let decoded = std.enc.base64_decode_vec(bytes.view_of(), .Standard) ?? return move bad
+    if !(std.crypto.ed25519_verify_bytes(KEY, raw, decoded.view_of()) is .Valid) { return move bad }
+    let obj = std.json.Value.parse_bytes(raw) ?? return Catalog { status: "JSON illisible" }
+    let .Some(rows) = obj.get_view("mods") else { return Catalog {} }
+    let catalog = Catalog { date: field(obj, "generated"), status: "Signature vérifiée" }
+    for i in 0..rows.len() {
+        let .Some(row) = rows.at_view(i) else { continue }
+        if get(row, "hidden").as_bool() ?? false { continue }
+        let m = card(row)
+        if !m.id.is_empty() && !m.title.is_empty() { catalog.mods.push(move m) }
+    }
+    catalog.mods.sort_by(|a, b| std.Ord.cmp(b.date, a.date))
+    move catalog
+}
+
+priv fn read_small(path: str, cap: u64) -> str needs { std.sys.Fs } {
+    let b = std.sys.Fs.read_regular_bounded(path, cap) ?? return ""
+    b.to_str() ?? ""
+}
+
+priv fn load_catalog(base: str) -> Catalog needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded("$base/Ressources/aviary.json", 16777216) ?? return Catalog {}
+    verify_catalog(raw.view_of(), read_small("$base/Ressources/aviary.sig", 2048))
+}
+
+priv fn find_mod(c: Catalog, id: str) -> u64 {
+    for i in 0..c.mods.len() { if c.mods[i].id == id { return i } }
+    c.mods.len()
+}
+
+priv fn toggle(mut items: Vec<str>, id: str) {
+    for i in 0..items.len() {
+        if items[i] == id { let _ = items.remove(i) ?? ""; return }
+    }
+    items.push(id.clone())
+}
+
+priv fn include_deps(c: Catalog, mut queue: Vec<str>, id: str) {
+    if !queue.contains(id) { queue.push(id.clone()) }
+    let i: u64 = 0
+    while i < queue.len() {
+        let idx = find_mod(c, queue[i])
+        if idx < c.mods.len() {
+            for dep in c.mods[idx].deps {
+                if !queue.contains(dep) { queue.push(dep.clone()) }
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn issues(c: Catalog, queue: Vec<str>) -> Vec<str> {
+    let report: Vec<str> = []
+    let keys: Vec<str> = []
+    for id in queue {
+        let i = find_mod(c, id)
+        if i == c.mods.len() { report.push("$id · référence à vérifier"); continue }
+        let m = c.mods[i]
+        for d in m.deps { if !queue.contains(d) { report.push("$id demande $d") } }
+        for d in m.conflicts { if queue.contains(d) { report.push("$id incompatible avec $d") } }
+        for k in m.keys {
+            let key = std.text.lower(k)
+            if keys.contains(key) { report.push("Touche partagée · $k · $id") }
+            keys.push(move key)
+        }
+    }
+    move report
+}

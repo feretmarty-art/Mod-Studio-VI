@@ -1,0 +1,445 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv const FORBIDDEN: str = "|vicehook.dll|vise_core.dll|vise_table_merge.dll|xinput1_4.dll|version.dll|winmm.dll|dinput8.dll|dxgi.dll|d3d12.dll|dsound.dll|winhttp.dll|sdl3.dll|vicehook.ini|vise.ini|vicelua.asi|viceluau.asi|vicemenu.asi|vicejs.asi|vicemodsdk.asi|modstore.dll|vise-luau.asi|vise-menu.asi|vise-mnk.asi|vise-textures.asi|vise-vfs.asi|studiopreuvevise.asi|studiopreuvevicehook.asi|quittersuspect.asi|quittersuspectvise.asi|suspect_native.dll|removestore.dll|uikit.dll|"
+priv const EXTENSIONS: str = "|asi|dll|json|toml|ini|cfg|xml|lua|luau|js|txt|csv|dat|ymt|ytd|ydr|yft|ybn|ymap|meta|rpf|bin|png|dds|jpeg|jpg|webp|ogg|opus|wav|ttf|otf|css|html|yaml|yml|fx|hlsl|loc|lang|pak|zft|ztd|ztyp|zdr|zdd|recipe|pack|needs|dgtex|ytyp|ycd|yld|ydd|ypt|awc|"
+priv const ROOTS: str = "|mods|plugins|scripts|packages|"
+priv const LIMITS: zip.Options = zip.Options {
+    max_entries: 3500, max_archive_bytes: 536870912, max_entry_bytes: 134217728
+    max_inflated_bytes: 1073741824, max_inflate_bytes: 134217728
+}
+
+@derive(std.Json)
+priv struct Entry {
+    rel: str
+    digest: str
+    pause: str = ""
+    origin: str = ""
+    release: str = ""
+    size: u64
+}
+
+@derive(std.Json)
+priv struct Journal {
+    root: str = ""
+    title: str = ""
+    digest: str = ""
+    items: Vec<Entry> = []
+    shared: Vec<Entry> = []
+    state: str = "préparé"
+    stamp: str = ""
+}
+
+priv struct Plan {
+    manifest_deps: Vec<str> = []
+    manifest_conflicts: Vec<str> = []
+    manifest_keys: Vec<str> = []
+    record: Journal = Journal {}
+    payloads: Vec<Vec<u8>> = []
+    support: Support = Support {}
+    errors: Vec<str> = []
+    notes: Vec<str> = []
+    bytes: u64 = 0
+    armed: bool = false
+    adopting: bool = false
+}
+
+priv fn safe_parts(path: str) -> bool {
+    if path.len() == 0 || path.len() > 224 || path.contains("\\") { return false }
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c < 32 || c == 127 || c == 58 || c == 34 || c == 124 || c == 42 || c == 63 || c == 60 || c == 62 { return false }
+    }
+    let parts = std.text.lower(path).split("/")
+    if parts.len() > 18 { return false }
+    for part in parts {
+        if part.is_empty() || part.starts_with(".") || part.ends_with(".") || part.trim() != part { return false }
+        let name = part.split(".")
+        if one_of(name[0].trim(), "|aux|prn|con|nul|conin$|conout$|com0|com1|com2|com3|com4|com5|com6|com7|com8|com9|lpt0|lpt1|lpt2|lpt3|lpt4|lpt5|lpt6|lpt7|lpt8|lpt9|") { return false }
+        if one_of(part, "|modstore|saves|savegames|backup|backups|") { return false }
+    }
+    true
+}
+
+priv fn module_x64(bytes: [u8]) -> bool {
+    if bytes.len < 96 || bytes.len > 94371840 || bytes[0] != 77 || bytes[1] != 90 { return false }
+    let offset = std.bytes.load_u32_le(bytes,60).to_u64()
+    if offset < 64 || offset+26 > bytes.len { return false }
+    std.bytes.load_u32_le(bytes,offset) == 17744 &&
+        std.bytes.load_u16_le(bytes,offset+4) == 0x8664u16 &&
+        (std.bytes.load_u16_le(bytes,offset+22) & 8192u16) != 0 &&
+        std.bytes.load_u16_le(bytes,offset+24) == 0x20bu16
+}
+
+priv fn legal(rel: str) -> bool {
+    if !safe_parts(rel) { return false }
+    let folded = std.text.lower(rel)
+    if (folded.ends_with(".recipe") || folded.ends_with(".pack")) && !folded.starts_with("mods/addon-packs/recipes/") { return false }
+    let parts = std.text.lower(rel).split("/")
+    if parts.len() < 2 || !one_of(parts[0], ROOTS) { return false }
+    let end = parts[parts.len() - 1]
+    let pieces = end.split(".")
+    pieces.len() > 1 && one_of(pieces[pieces.len() - 1], EXTENSIONS) && !one_of(end, FORBIDDEN)
+}
+
+priv fn route(path: str, target: str) -> str {
+    if !safe_parts(path) { return "" }
+    let parts = path.split("/")
+    if parts.len() > 1 && one_of(std.text.lower(parts[0]), ROOTS) { return path.clone() }
+    if parts.len() > 2 && one_of(std.text.lower(parts[1]), ROOTS) { return path[parts[0].len()+1..].clone() }
+    if target != "auto" { return "$target/$path" }
+    let p = std.text.lower(path)
+    if p.ends_with(".lua") || p.ends_with(".luau") || p.ends_with(".js") { return "mods/scripts/$path" }
+    if p.ends_with(".asi") { return "mods/$path" }
+    ""
+}
+
+priv fn clean_target(root: str, rel: str, base: str = "") -> bool needs { std.sys.Fs } {
+    if rel.starts_with("native/native/") && !native_layout(root) { return false }
+    if exists("$root/suspect_native.dll") && exists("$root/suspect-native.exe") { return false }
+    if (!physical_path(rel) && !lab_path(base,root,rel)) || !directory(root) { return false }
+    clean_parents(root,rel)
+}
+
+priv fn clean_parents(root: str, rel: str) -> bool needs { std.sys.Fs } {
+    if !safe_parts(rel) { return false }
+    let here = root.clone()
+    let parts = rel.split("/")
+    for i in 0..parts.len() - 1 {
+        here.push("/${parts[i]}")
+        if (std.sys.Fs.exists(here) ?? true) && !directory(here) { return false }
+    }
+    true
+}
+
+priv fn mapped(path: str, rules: Vec<Rule>, mut hits: Vec<bool>) -> str {
+    let result = ""
+    for i in 0..rules.len() {
+        let r = rules[i]
+        if r.source.ends_with("/**") {
+            let prefix = r.source[0..r.source.len()-2]
+            if !path.starts_with(prefix) { continue }
+            if !result.is_empty() { return "" }
+            result = "${r.dest}${path[prefix.len()..]}"
+        } else {
+            if r.source.ends_with("/*.txt") {
+                let prefix = r.source[..r.source.len()-5]
+                if !path.starts_with(prefix) || path[prefix.len()..].contains("/") || !path.ends_with(".txt") { continue }
+            } else if r.source != path { continue }
+            if !result.is_empty() { return "" }
+            result = "${r.dest}${leaf(path)}"
+        }
+        hits[i] = true
+    }
+    move result
+}
+
+priv fn inspect(mut p: Plan, data: [u8], target: str, rules: Vec<Rule>, hint: str = "") needs { std.sys.Fs } {
+    let h = hybrid_state(p.record.root)
+    if h.detected && !h.ready { p.errors.push(h.reason.clone()); return }
+    if h.ready { p.notes.push("Suspect Native · VISE ${h.vise} + ViceHook ${h.hook} · installation dans le profil de jeu") }
+    let archive = zip.Archive.from_bytes_with(data, LIMITS) ?? { p.errors.push("ZIP invalide, chiffré ou hors limites"); return }
+    let entries = archive.entries()
+    let first = p.record.items.len()
+    let special = data.len == 305880094 && fingerprint(data) == VAUSITO
+    let wanted = if special { "vise" } else { hint.clone() }
+    let unpacked: u64 = 0
+    let hits = Vec.filled(rules.len(),false)
+    let used: Set<str> = Set.new()
+    for old in p.record.items { used.insert(std.text.lower(old.rel)) }
+    for i in 0..entries.len {
+        let e = entries[i]
+        let path = e.path.replace("\\", "/")
+        if path.ends_with("/") { continue }
+        if !safe_parts(path) || ((e.external_attrs >> 16) & 61440u32) == 40960u32 { p.errors.push("Chemin interdit · $path"); continue }
+        if path == "studio.mod.json" {
+            let text = archive.bytes_at(i, LIMITS) ?? { p.errors.push("Manifeste illisible"); continue }
+            let doc = std.json.Value.parse_bytes(text.view_of()) ?? { p.errors.push("Manifeste invalide"); continue }
+            p.notes.push("Manifeste · ${field(doc, "name")} ${field(doc, "version")}")
+            for dep in strings(doc, "requires") { declared(mut p,dep,h.ready); p.manifest_deps.push(dep.clone()) }
+            for key in strings(get(doc,"claims"),"hotkeys") { p.manifest_keys.push(key.clone()) }
+            for dep in strings(doc, "conflicts") { p.manifest_conflicts.push(dep.clone()); p.notes.push("Conflit déclaré · $dep") }
+            continue
+        }
+        let rel = if special { vise_resource(path) }
+            else if rules.is_empty() && path.starts_with("addon-packs/recipes/") { "mods/$path" }
+            else if rules.is_empty() { route(path,target).clone() } else { mapped(path,rules,mut hits) }
+        if special && rel.is_empty() { continue }
+        if !legal(rel) {
+            let parts = std.text.lower(path).split(".")
+            if (!rules.is_empty() && !rel.is_empty()) || (rules.is_empty() && one_of(parts[parts.len()-1], EXTENSIONS) && !std.text.lower(leaf(path)).starts_with("readme") && !std.text.lower(leaf(path)).starts_with("license")) {
+                p.errors.push("Destination inconnue ou protégée · $path")
+            }
+            p.notes.push("Exclu · $path")
+            continue
+        }
+        if e.uncompressed_size > 1073741824 - p.bytes { p.errors.push("Limite de 1 Gio dépassée"); return }
+        let plain = archive.bytes_at(i, LIMITS) ?? { p.errors.push("Échec CRC · $rel"); continue }
+        if h.ready {
+            let host = if std.text.lower(rel).ends_with(".asi") { module_host(plain.view_of()) } else { "" }
+            let loose = rules.is_empty() && !path.contains("/")
+            let physical = hybrid_route(rel,loose,wanted,target,host)
+            if physical.is_empty() { p.errors.push("Moteur inconnu ou incompatible · $path"); continue }
+            rel = move physical
+            if hybrid_conflict(p.record.root,rel,p.record.items) { p.errors.push("Déjà affecté à l’autre moteur · $rel"); continue }
+        }
+        if !clean_target(p.record.root, rel) { p.errors.push("Destination non sûre · $rel"); continue }
+        // A bundled copy of a stock library belongs to the profile, not the first mod that uses it.
+        if h.ready && rel.ends_with(".luau") && (rel.starts_with("native/native/scripts/lib/") || rel.starts_with("mods/scripts/lib/")) {
+            let known = support_hash(h,rel)
+            if !known.is_empty() && fingerprint(plain.view_of()) == known {
+                want(mut p.support,rel)
+                continue
+            }
+        }
+        if std.sys.Fs.exists("${p.record.root}/$rel") ?? true { p.errors.push("Déjà présent · $rel"); continue }
+        let key = std.text.lower(rel)
+        if used.contains(key) { p.errors.push("Collision · $rel"); continue }
+        used.insert(key.clone())
+        if std.text.lower(rel).ends_with(".recipe") {
+            let size = recipe_size(plain.view_of())
+            unpacked += size
+            if unpacked > 536870912 { p.errors.push("Recettes supérieures à 512 Mio"); return }
+            if size == 0 {
+                p.errors.push("Recette VIR1 illisible ou tronquée · $rel")
+                continue
+            }
+        }
+        if kind_of(rel) == "Module" {
+            if !module_x64(plain.view_of()) { p.errors.push("Binaire invalide · $rel"); continue }
+            p.notes.push("Code natif · origine à contrôler · $rel")
+        }
+        p.bytes += plain.len()
+        p.record.items.push(Entry { rel: move rel, size: plain.len(), digest: fingerprint(plain.view_of()) })
+        p.payloads.push(move plain)
+    }
+    if special {
+        if p.record.items.len() - first != 293 || (!used.contains("plugins/glock17_store.asi") && !used.contains("native/native/plugins/glock17_store.asi")) {
+            p.errors.push("Glock 17 · contenu incomplet")
+        }
+        declared(mut p,"vise-menu",h.ready)
+        p.notes.push("Vausito · Glock 17 v1.0.0 · Installateurs exclus.")
+    }
+    interiors(mut p,first)
+    for i in 0..hits.len() {
+        if !hits[i] { p.errors.push("Règle de publication absente · ${rules[i].source}") }
+    }
+}
+
+priv fn prepare(root: str, paths: Vec<str>, target: str) -> Plan needs { std.sys.Fs } {
+    let plan = Plan {}
+    plan.record.root = root.clone()
+    if paths.is_empty() || paths.len() > 40 { plan.errors.push("Choisir entre 1 et 40 ZIP"); return move plan }
+    plan.record.title = if paths.len() == 1 { leaf(paths[0]) } else { "Lot de ${paths.len()} ZIP" }
+    let left: u64 = 536870912
+    for path in paths {
+        let b = std.sys.Fs.read_regular_bounded_nofollow(path, left) ?? { plan.errors.push("Archive trop grande ou inaccessible · $path"); break }
+        left -= b.view_of().len
+        let digest = fingerprint(b.view_of())
+        if paths.len() == 1 { plan.record.digest = digest.clone() }
+        plan.notes.push("SHA-256 · ${leaf(path)} · $digest")
+        inspect(mut plan, b.view_of(), target, [])
+    }
+    if plan.record.items.is_empty() { plan.errors.push("Aucun fichier compatible. Vérifier la destination.") }
+    move plan
+}
+
+priv fn store_journal(base: str, j: Journal) -> bool needs { std.sys.Fs } {
+    let bytes = std.bytes.of_str(std.json.encode(j))
+    std.sys.Fs.write_atomic("$base/Donnees/${j.stamp}/plan.json",bytes.view_of()) ?? return false
+    true
+}
+
+priv fn journal_list(base: str, root: str) -> Vec<Journal> needs { std.sys.Fs } {
+    let out: Vec<Journal> = []
+    let list = std.sys.Fs.list("$base/Donnees") ?? return []
+    for d in list {
+        if !(d.kind is .Dir) || !d.name.starts_with("tx-") || !safe_parts(d.name) { continue }
+        let text = read_small("$base/Donnees/${d.name}/plan.json", 8388608)
+        let item = std.json.decode<Journal>(text) ?? continue
+        if item.root == root && item.stamp == d.name { out.push(move item) }
+    }
+    out.sort_by(|a,b| std.Ord.cmp(b.stamp,a.stamp))
+    move out
+}
+
+priv fn copy_unique(root: str, e: Entry, data: [u8], base: str) -> bool needs { std.sys.Fs } {
+    if !clean_target(root, e.rel,base) || fingerprint(data) != e.digest { return false }
+    let name = "$root/${e.rel}"
+    let folder = std.path.parent_in(.Windows, name) ?? return false
+    std.sys.Fs.make_dir_all(folder) ?? return false
+    if !clean_target(root, e.rel,base) || !write_new(name, data) { return false }
+    path_hash(name) == e.digest
+}
+
+priv fn inactive(j: Journal, e: Entry) -> bool {
+    !e.pause.is_empty() || j.state == "désactivé" || j.state == "retiré"
+}
+
+priv fn deploy(base: str, mut j: Journal, enable: bool, paths: Vec<str> = [], retire: bool = false, repair: bool = false) -> str needs { std.sys.Fs } {
+    if !(directory("${j.root}/mods") || directory("${j.root}/plugins")) { return "Profil indisponible" }
+    if !paths.is_empty() && enable && repair {
+        for rel in paths {
+            let found = for e in j.items { if e.rel == rel { break true } } else { false }
+            if !found { return "Sélection périmée · réanalyser le profil" }
+        }
+    }
+    if !safe_parts(j.stamp) || !j.stamp.starts_with("tx-") || j.stamp.contains("/") { return "Journal invalide" }
+    let h = hybrid_state(j.root)
+    if h.detected && !h.ready { return h.reason.clone() }
+    let folder = "$base/Donnees/${j.stamp}"
+    if enable {
+        for dep in j.shared {
+            if !h.ready || !clean_parents(j.root,dep.rel) { return "Prérequis indisponible · ${dep.rel}" }
+            let actual = path_hash("${j.root}/${dep.rel}")
+            if actual.is_empty() || (actual != dep.digest && actual != support_hash(h,dep.rel)) {
+                return "Prérequis absent ou modifié · ${dep.rel} · refaire l’analyse"
+            }
+        }
+    }
+    let indices: Vec<u64> = []
+    let selected: Set<str> = Set.new()
+    for path in paths { selected.insert(path.clone()) }
+    for i in 0..j.items.len() {
+        let e = j.items[i]
+        if !paths.is_empty() && !selected.contains(e.rel) { continue }
+        if !paths.is_empty() && !repair && enable != inactive(j,e) { return "État modifié · réanalyser le profil" }
+        if repair && inactive(j,e) { return "Réactiver ce mod avant la réparation" }
+        if repair && exists("${j.root}/${e.rel}") { continue }
+        indices.push(i)
+        if enable && h.ready {
+            if !e.rel.starts_with("native/native/") && !std.text.lower(e.rel).starts_with("mods/") && !std.text.lower(e.rel).starts_with("scripts/phone_kit/") && std.text.lower(e.rel) != "scripts/phone_kit_runtime.luau" { return "Routage obsolète · refaire l’aperçu" }
+            if hybrid_conflict(j.root,e.rel,j.items) { return "Doublon entre moteurs · ${e.rel}" }
+        }
+        let dest = "${j.root}/${e.rel}"
+        if !clean_target(j.root, e.rel,base) || e.digest.len() != 64 { return "Destination non sûre · ${e.rel}" }
+        if path_hash("$folder/$i.bin") != e.digest { return "Copie endommagée · ${e.rel}" }
+        if enable && (std.sys.Fs.exists(dest) ?? true) { return "Fichier déjà présent · ${e.rel}" }
+        if !enable && path_hash(dest) != e.digest { return "Modifié ou absent · ${e.rel}" }
+    }
+    if indices.is_empty() { return if repair { "Aucun fichier manquant" } else { "Sélection vide" } }
+    if !repair && !paths.is_empty() && paths.len() != indices.len() { return "Sélection périmée · réanalyser le profil" }
+    let original = j.state.clone()
+    j.state = "en cours"
+    if !store_journal(base, j) { return "Impossible de consigner la transaction" }
+    let n: u64 = 0
+    for i in indices {
+        let e = j.items[i]
+        let dest = "${j.root}/${e.rel}"
+        if enable {
+            let b = std.sys.Fs.read_regular_bounded_nofollow("$folder/$i.bin", 134217728) ?? break
+            if !copy_unique(j.root, e, b.view_of(),base) { break }
+        } else {
+            if !clean_target(j.root, e.rel,base) || path_hash(dest) != e.digest { break }
+            std.sys.Fs.remove(dest) ?? break
+        }
+        n += 1
+    }
+    if n != indices.len() {
+        for pos in 0..n {
+            let i = indices[pos]
+            let e = j.items[i]
+            let dest = "${j.root}/${e.rel}"
+            if enable {
+                if clean_target(j.root, e.rel,base) && path_hash(dest) == e.digest { std.sys.Fs.remove(dest) ?? continue }
+            } else {
+                let b = std.sys.Fs.read_regular_bounded_nofollow("$folder/$i.bin", 134217728) ?? continue
+                let _ = copy_unique(j.root, e, b.view_of(),base)
+            }
+        }
+        j.state = "à vérifier"
+        let _ = store_journal(base, j)
+        return "Échec · retour tenté, vérifier les fichiers"
+    }
+    if original == "désactivé" || original == "retiré" {
+        for e in mut j.items { if e.pause.is_empty() { e.pause = original.clone() } }
+    }
+    for i in indices {
+        j.items[i].pause = if enable { "" } else if retire { "retiré" } else { "désactivé" }
+    }
+    let paused: u64 = 0
+    let removed: u64 = 0
+    for e in j.items {
+        if !e.pause.is_empty() { paused += 1 }
+        if e.pause == "retiré" { removed += 1 }
+    }
+    j.state = if removed == j.items.len() { "retiré" }
+        else if paused == j.items.len() && removed == 0 { "désactivé" }
+        else if paused == 0 { "actif" } else { "partiel" }
+    if !store_journal(base, j) { return "Écriture terminée · vérifier le journal" }
+    if !paths.is_empty() {
+        let status = if repair { "Réparation terminée" } else if enable { "Mod réactivé" } else if retire { "Mod retiré · copie conservée" } else { "Mod désactivé" }
+        "$status · $n fichier(s)"
+    } else { "${j.title} · ${j.state}" }
+}
+
+priv fn commit(base: str, mut p: Plan) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if !p.armed || !p.errors.is_empty() || p.record.items.is_empty() || p.payloads.len() != p.record.items.len() { return "Aperçu incomplet" }
+    let h = hybrid_state(p.record.root)
+    if h.detected && !h.ready { return h.reason.clone() }
+    p.armed = false
+    p.record.stamp = "tx-${std.time.wall_ns()}"
+    let folder = "$base/Donnees/${p.record.stamp}"
+    std.sys.Fs.create_dir_mode(folder, 448) ?? return "Impossible de préparer le journal"
+    for i in 0..p.payloads.len() {
+        if !write_new("$folder/$i.bin", p.payloads[i].view_of()) { return "Enregistrement de la copie impossible" }
+    }
+    if p.adopting {
+        let used: Set<str> = Set.new()
+        for old in journal_list(base,p.record.root) {
+            if old.state == "désactivé" { continue }
+            for item in old.items { if !inactive(old,item) { used.insert(std.text.lower(item.rel)) } }
+        }
+        for i in 0..p.record.items.len() {
+            let e = p.record.items[i]
+            if used.contains(std.text.lower(e.rel)) || !clean_target(p.record.root,e.rel) || path_hash("${p.record.root}/${e.rel}") != e.digest ||
+                path_hash("$folder/$i.bin") != e.digest { return "Suivi annulé · fichier modifié, déjà géré ou copie invalide" }
+        }
+        p.record.state = "actif"
+        if !store_journal(base,p.record) { return "Échec du journal de suivi" }
+        return "Groupe enregistré · fichiers d’origine conservés"
+    }
+    if !store_journal(base, p.record) { return "Impossible de créer le journal" }
+    let error = install_shared(p.record.root,h,p.support)
+    if !error.is_empty() { return error }
+    let result = deploy(base, mut p.record, true)
+    if p.record.state == "préparé" { undo_shared(p.record.root,p.support.additions,p.support.additions.len()) }
+    move result
+}
+
+priv fn adopt_plan(s: State, paths: Vec<str>, label: str) -> Plan needs { std.sys.Fs } {
+    let root = active_root(s)
+    let p = Plan { adopting: true }
+    p.record.root = root.clone()
+    p.record.title = cut(label.trim(),80)
+    p.notes.push("Enregistrer et sauvegarder les fichiers existants sans les déplacer. Désactiver ce groupe retirera ensuite les fichiers de ce profil.")
+    if paths.is_empty() || paths.len() > 500 || p.record.title.is_empty() {
+        p.errors.push("Choisir un nom et entre 1 et 500 fichiers")
+        return move p
+    }
+    let present: Set<str> = Set.new()
+    for f in s.profile.files { present.insert(f.rel.clone()) }
+    let used: Set<str> = Set.new()
+    for j in s.journals {
+        if j.state == "désactivé" { continue }
+        for e in j.items { if !inactive(j,e) { used.insert(std.text.lower(e.rel)) } }
+    }
+    for rel in paths {
+        let name = std.text.lower(rel)
+        if !present.contains(rel) || used.contains(name) || !physical_path(rel) || !clean_target(root,rel) {
+            p.errors.push("Déjà suivi ou non admissible · $rel")
+            continue
+        }
+        used.insert(name.clone())
+        let buf = std.sys.Fs.read_regular_bounded_nofollow("$root/$rel",134217728) ?? { p.errors.push("Illisible · $rel"); continue }
+        p.bytes += buf.len()
+        if p.bytes > 536870912 { p.errors.push("Groupe supérieur à 512 Mio"); break }
+        if (name.ends_with(".asi") || name.ends_with(".dll")) && !module_x64(buf.view_of()) {
+            p.errors.push("Module x64 non reconnu · $rel")
+            continue
+        }
+        p.record.items.push(Entry { rel: rel.clone(), size: buf.len(), digest: fingerprint(buf.view_of()) })
+        p.payloads.push(buf.into_vec())
+    }
+    move p
+}

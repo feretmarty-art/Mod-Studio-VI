@@ -1,0 +1,8 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv fn cut(t: str, max: u64) -> str {
+    if t.len() <= max { return t.clone() }
+    let end = std.text.floor_char_boundary(t,max)
+    "${t[0..end]}…"
+}

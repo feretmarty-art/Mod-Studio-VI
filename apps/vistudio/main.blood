@@ -1,0 +1,16 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Threads.Live,
+        ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+        let base = base_dir()
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "--canal" { return channel(base) }
+        if args.len() == 1 && args[0] == "--moteurs" { return engine_test(base) }
+        if args.len() == 1 && args[0] == "--index" { return index_all(base) }
+        if args.len() == 1 && args[0] == "--sources" { return network_test(base) }
+        if args.len() == 1 && args[0] == "--controle" { return acceptance(base) }
+        return 0u8
+    }
+}

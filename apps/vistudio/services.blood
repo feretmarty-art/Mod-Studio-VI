@@ -1,0 +1,102 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv fn win_tool(name: str) -> str needs { std.sys.Env } {
+    let root = std.os.env("SystemRoot") ?? "C:\\Windows"
+    "$root\\System32\\$name.exe"
+}
+
+priv fn stopped() -> bool needs { std.sys.Env, std.sys.Process } {
+    let cmd = std.sys.command(win_tool("tasklist"))
+    cmd.args = ["/fo", "csv", "/nh"]
+    cmd.timeout_ns = 5000000000
+    let out = std.sys.Process.run(cmd) ?? return false
+    if out.stdout.is_empty() { return false }
+    let text = std.text.lower(out.stdout)
+    for game in ["suspect-native.exe", "victory-suspect.exe", "victory.exe", "vodka.exe", "larp.exe",
+        "game_scarlett_master.exe", "victory-suspect-launcher.exe", "larp-znver5.exe"] {
+        if text.contains(game) { return false }
+    }
+    true
+}
+
+priv fn fetch(curl: str, url: str, limit: u64, seconds: u64 = 22) -> Vec<u8> needs { std.sys.Process } {
+    if !picture_url(url) && !url.starts_with("https://api.github.com/repos/") &&
+        !url.starts_with("https://github.com/") && url != "https://portwatch-vi.xyz/api/lab/mods" &&
+        !url.starts_with("https://gta6-mods.fr/en/") && !url.starts_with("https://vise.website/api/v1/mods?") &&
+        !url.starts_with("https://api.github.com/search/repositories?") { return [] }
+    let cmd = std.sys.command(curl)
+    cmd.args = ["-q","--globoff","--proto","=https","--proto-redir","=https","--fail","--silent",
+        "--location","--max-redirs","4","--max-time","$seconds","--connect-timeout","5",
+        "--max-filesize","$limit","--url",url.clone()]
+    cmd.timeout_ns = 25000000000
+    let out = std.sys.run_bytes(cmd, limit) ?? return []
+    if out.status is .Code { code } {
+        if code == 0 { return move out.stdout }
+    }
+    []
+}
+
+priv fn sync_store(mut s: State) -> str needs { std.sys.Process, std.sys.Fs } {
+    let index = "https://raw.githubusercontent.com/CrumbleCode/aVIary-registry/published/index.json"
+    let raw = fetch(s.curl,index, 16777216)
+    let sig = fetch(s.curl,"$index.sig", 2048).to_str() ?? ""
+    if raw.is_empty() || sig.is_empty() { return "Registre inaccessible · dernière copie conservée" }
+    let next = verify_catalog(raw.view_of(), sig)
+    if next.mods.is_empty() { return "Registre refusé · dernière copie conservée" }
+    if std.Ord.cmp(next.date,s.catalog.date) is .Less { return "Registre plus ancien · copie locale conservée" }
+    let packet = std.bytes.Bytes.new()
+    packet.push_str(sig.trim())
+    packet.push_str("\n")
+    packet.push_bytes(raw.view_of())
+    std.sys.Fs.write_atomic("${s.base}/Donnees/catalogue.dat", packet.view_of()) ?? return "Impossible de mémoriser le catalogue"
+    let count = next.mods.len()
+    "Registre vérifié · $count fiches"
+}
+
+priv fn load_store(base: str) -> Catalog needs { std.sys.Fs } {
+    let data = read_small("$base/Donnees/catalogue.dat", 16781312)
+    let pivot = data.find("\n") ?? return load_catalog(base)
+    if pivot > 2048 { return load_catalog(base) }
+    let b = std.bytes.of_str(data[pivot+1..])
+    let c = verify_catalog(b.view_of(),data[0..pivot])
+    if c.mods.is_empty() { return load_catalog(base) }
+    move c
+}
+
+priv fn download(mut s: State, ix: u64) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let m = s.catalog.mods[ix]
+    if !can_download(m) { return "Utiliser la page de l’auteur pour cette publication" }
+    if s.profile.hybrid.ready {
+        for dep in m.deps {
+            if dep != "vise" && dep != "vicehook" && runtime_path(dep).is_empty() {
+                let id = m.id.clone()
+                return plan_queue(mut s,id)
+            }
+        }
+    }
+    let b = fetch(s.curl,m.url, 134217728)
+    if b.is_empty() { return "Téléchargement impossible ou ZIP supérieur à 128 Mio" }
+    if fingerprint(b.view_of()) != m.hash || (m.size != 0 && m.size != b.len()) { return "Empreinte ou taille incorrecte · archive refusée" }
+    let root = active_root(s)
+    let plan = Plan {}
+    plan.record.root = root.clone()
+    plan.record.digest = m.hash.clone()
+    plan.record.title = m.title.clone()
+    plan.notes.push("aVIary · ${m.release} · SHA-256 vérifié")
+    for id in m.deps { declared(mut plan,id,s.profile.hybrid.ready) }
+    for id in m.requirements { plan.notes.push("Minimum · $id") }
+    for id in m.conflicts { plan.notes.push("Incompatible avec · $id") }
+    engine_minimum(mut plan,s.profile.hybrid,m)
+    inspect(mut plan,b.view_of(),"auto",m.rules,catalog_host(m))
+    mark_publication(mut plan,0,m)
+    if plan.record.items.is_empty() { plan.errors.push("Aucune destination autorisée") }
+    complete_manifest(s,mut plan)
+    preflight(s.base,mut plan)
+    s.paths.clear()
+    s.plan = move plan
+    s.offset = 0
+    s.back = 1
+    s.tab = 22
+    "Archive vérifiée · contrôler le contenu avant installation"
+}

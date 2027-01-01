@@ -1,0 +1,155 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv const CATS: [str; 11] = ["Tous", "Gameplay", "Véhicules", "Outils", "Personnages", "Menus", "Audio", "Caméra", "Armes", "Coop", "Divers"]
+priv enum Msg {
+    Schedule(u64), AutoQueue, PrepareEngine(u64), Part(u64), Logs, Lab(bool), DropQueue(u64), CheckQueue, Updates, Favorite(u64), Follow(u64),
+    Queue(u64), Resolve(u64), Clear, Fetch(u64), SaveList, Target(str), Arm, Install, Cancel, Switch(str), Rescan, Reveal(str), Export, Toggle(u64),
+    Audit, ShowFile(str), Simulate, Compact, Private, Pin(u64), Collection, LoadCollection(u64), Snapshot, CompareFiles, Checkpoint, OpenFolder, DeleteCollection(u64)
+}
+
+priv struct State {
+    curl: str = ""
+    base: str
+    schedule: u64 = 0
+    autoqueue: bool = false
+    prefs: Prefs = Prefs {}
+    private_mode: bool = false
+    previous: Prefs = Prefs {}
+    parts: [bool;6] = [true,true,true,false,false,false]
+    engines: [Release;2] = [Release {},Release {}]
+    checked: [bool;2] = [false,false]
+    repo: str = ""
+    publication: Release = Release {}
+    downloads: Vec<str> = []
+    profile: Profile = Profile {}
+    journals: Vec<Journal> = []
+    catalog: Catalog = Catalog {}
+    plan: Plan = Plan {}
+    planned_at: u64 = 0
+    paths: Vec<str> = []
+    target: str = "auto"
+    tab: u64 = 0
+    back: u64 = 0
+    choice: u64 = 0
+    git_topic: u64 = 0
+    git_page: u64 = 1
+    more_git: bool = false
+    fr_page: u64 = 1
+    hub_page: u64 = 1
+    page_ok: bool = false
+    last_page: bool = false
+    sync: SyncStats = SyncStats {}
+    feeds: Vec<FeedInfo> = []
+    trial_path: str = ""
+    trial: Trial = Trial {}
+    since: str = ""
+    today: str = ""
+    filter: u64 = 0
+    offset: u64 = 0
+    query: str = ""
+    results: Vec<u64> = []
+    note: str = ""
+    text: str = ""
+    label: str = ""
+    collection: str = ""
+}
+
+priv fn active_root(s: State) -> str {
+    if s.prefs.root.is_empty() { "${s.base}/Laboratoire" } else { s.prefs.root.clone() }
+}
+
+priv fn reload(mut s: State) needs { std.sys.Fs } {
+    let root = active_root(s)
+    s.profile = inventory(root)
+    s.journals = journal_list(s.base, root)
+}
+
+priv fn notice(mut s: State, msg: str) {
+    s.note = msg.clone()
+    if !s.private_mode && !msg.is_empty() {
+        if s.prefs.history.len() >= 60 { let _ = s.prefs.history.remove(0) ?? "" }
+        s.prefs.history.push(msg.clone())
+    }
+}
+
+priv fn matches(m: Mod, query: str) -> bool {
+    if query.is_empty() { return true }
+    for word in query.split(" ") {
+        if !word.is_empty() && !m.search.contains(word) { return false }
+    }
+    true
+}
+
+priv fn results(mut s: State) {
+    s.results.clear()
+    let q = std.text.lower(s.query.trim())
+    for i in 0..s.catalog.mods.len() {
+        let m = s.catalog.mods[i]
+        if s.tab == 2 && !s.prefs.favorites.contains(m.id) { continue }
+        if s.tab == 3 && !s.prefs.queue.contains(m.id) { continue }
+        if s.filter == 17 {
+            let d = day(m.date)
+            if d.len() != 10 || std.Ord.cmp(d,s.since) is .Less || std.Ord.cmp(d,s.today) is .Greater { continue }
+        }
+        if s.filter == 12 && m.source != "Portwatch" { continue }
+        if s.filter == 13 && m.source != "GitHub" { continue }
+        if s.filter == 15 && m.source != "GTA6-Mods.fr" { continue }
+        if s.filter == 16 && m.source != "VISE Hub" { continue }
+        if s.filter == 14 && m.source != "aVIary" { continue }
+        if s.filter == 11 && !s.prefs.authors.contains(m.author) { continue }
+        if s.filter > 0 && s.filter < 11 && m.category != CATS[s.filter] { continue }
+        if matches(m,q) { s.results.push(i) }
+    }
+    if s.filter == 17 {
+        let mods = s.catalog.mods
+        s.results.sort_by(|a,b| std.Ord.cmp(mods[b].date,mods[a].date))
+    }
+    if s.offset >= s.results.len() { s.offset = 0 }
+}
+
+priv fn go(mut s: State, tab: u64) {
+    s.tab = tab
+    s.offset = 0
+    s.filter = 0
+    s.query = ""
+    s.note = ""
+    s.plan.armed = false
+    if tab <= 3 { results(mut s) }
+}
+
+priv fn read_file(mut s: State, path: str, title: str) needs { std.sys.Fs } {
+    s.back = s.tab
+    s.offset = 0
+    s.tab = 23
+    s.label = title.clone()
+    let t = read_small(path, 4194304)
+    s.text = if t.is_empty() { "Fichier vide, supérieur à 4 Mio ou non lisible en UTF-8." } else { move t }
+}
+
+priv fn launch_state(base: str) -> State needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    for folder in ["Donnees","Exports","Telechargements","Laboratoire/mods","Laboratoire/plugins"] {
+        std.sys.Fs.make_dir_all("$base/$folder") ?? continue
+    }
+    let saved = read_small("$base/Donnees/studio.json", 4194304)
+    let s = State { curl: win_tool("curl"), base: base.clone(), catalog: load_store(base) }
+    let now = std.time.wall_ns()
+    s.since = day(std.time.format_rfc3339(std.time.Timestamp { ns: now - 518400000000000 }))
+    s.today = day(std.time.format_rfc3339(std.time.Timestamp { ns: now }))
+    if !saved.is_empty() {
+        s.prefs = std.json.decode<Prefs>(saved) ?? {
+            s.private_mode = true
+            s.note = "Préférences illisibles · session privée"
+            Prefs {}
+        }
+    }
+    load_index(mut s)
+    s.sync = std.json.decode<SyncStats>(read_small("$base/Donnees/sync.json",2097152)) ?? SyncStats {}
+    seed_arrivals(mut s.sync)
+    load_schedule(mut s)
+    highlights(mut s)
+    engine_cache(mut s)
+    reload(mut s)
+    results(mut s)
+    move s
+}

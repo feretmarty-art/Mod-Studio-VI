@@ -1,0 +1,194 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+@derive(std.Json)
+priv struct Hybrid {
+    detected: bool = false
+    ready: bool = false
+    reason: str = ""
+    vise: str = ""
+    hook: str = ""
+    viseLoaded: u64 = 0
+    hookLoaded: u64 = 0
+    compat: Vec<str> = []
+    proof: str = "absent"
+    pid: str = ""
+    live: Vec<str> = []
+}
+
+priv fn hybrid_text(path: str, cap: u64) -> str needs { std.sys.Fs } {
+    let b = std.sys.Fs.read_regular_bounded_nofollow(path,cap) ?? return ""
+    b.to_str() ?? ""
+}
+
+priv fn routing_ini(text: str, hook: bool) -> bool {
+    if text.is_empty() { return false }
+    let section = ""
+    let found = false
+    for raw in text.split("\n") {
+        let line = std.text.lower(raw.trim())
+        if line.is_empty() || line.starts_with(";") || line.starts_with("#") { continue }
+        if line.starts_with("[") { section = line.clone(); continue }
+        let kv = line.split("=")
+        let key = kv[0].trim()
+        if hook && section == "[plugins]" && key == "vise_folder" {
+            if found || kv.len() != 2 || kv[1].trim() != "0" { return false }
+            found = true
+        }
+        if !hook && one_of(key,"|plugins_dir|scripts_dir|packages_dir|mods_dir|") {
+            if kv.len() != 2 || kv[1].trim() != key[0..key.len()-4] { return false }
+        }
+    }
+    !hook || found
+}
+
+priv fn native_layout(root: str) -> bool needs { std.sys.Fs } {
+    directory("$root/native") && directory("$root/native/native") && directory("$root/mods")
+}
+
+priv fn suspect_profile(root: str) -> bool needs { std.sys.Fs } {
+    directory("$root/native") && (exists("$root/native/suspect-native.exe") || directory("$root/native/native"))
+}
+
+priv fn check_pair(root: str, mut h: Hybrid) -> str needs { std.sys.Fs } {
+    if !native_layout(root) { return "Dossiers de Suspect Native incomplets" }
+    let base = "$root/native/native"
+    for path in ["$root/native/suspect-native.exe","$base/suspect-native.exe","$base/suspect_native.dll"] {
+        let st = std.sys.Fs.stat(path) ?? return "Composant absent · ${leaf(path)}"
+        if !(st.kind is .File) || st.len == 0 { return "Composant invalide · ${leaf(path)}" }
+    }
+    for sub in ["plugins","scripts","packages","mods","compat"] {
+        if exists("$base/$sub") && !directory("$base/$sub") { return "Lien ou dossier invalide · $sub" }
+    }
+    for path in ["vise_core.dll","ViceHook.dll","native/native/ViceHook.dll","native/native/plugins/ViceHook.dll",
+        "native/native/compat/ViceHook.dll","native/native/mods/ViceHook.dll","mods/vise_core.dll"] {
+        if exists("$root/$path") { return "Deuxième moteur à retirer · $path" }
+    }
+    let core = path_hash("$base/vise_core.dll")
+    let bundle = path_hash("$base/vise-bundle.json")
+    let loader = path_hash("$base/xinput1_4.dll")
+    if core == "a6651556d28a47e885c646d39a0126f80bf26df468030cbd034b14ec56a455a9" &&
+        bundle == "0e29491dde216de04f5fa871e2a29c51f6054fa0bdcc54bcb7c7abee3e29df81" &&
+        loader == "f8a26120ae1c9b181015f38b3100db9c3caef97576c24a3360761a4e44a3a9e6" {
+        h.vise = "1.2.2"
+    } else if core == "ebc290b36971d0106639911d39044f9e478ddee5d05d3ff5a424353c084dd845" &&
+        bundle == "ce557d6412e35e7319cedbcdf573c692963ce594b85261448f5cc793e83cbcf8" &&
+        loader == "83f88bfba2a5a8a9a5f71bb4eebf9aa2db2345142df0f3313a7e064a40bf8741" {
+        h.vise = "1.2.5"
+    } else { return "Ensemble VISE absent ou empreintes inconnues" }
+    let dll = path_hash("$root/mods/ViceHook.dll")
+    if dll == "6a316d709d0207e884f69c271c27beea58dcdbaa067037e064df015cda14ca65" { h.hook = "0.38.1" }
+    else if dll == "62aefe6398d4cea8d434c9cf444b223e2a0092863db89e4b0afe928199e09233" { h.hook = "0.39.0" }
+    else { return "ViceHook absent ou empreinte inconnue" }
+    if !routing_ini(hybrid_text("$root/mods/ViceHook.ini",262144),true) { return "Vérifier [plugins] vise_folder=0 dans mods/ViceHook.ini" }
+    if !routing_ini(hybrid_text("$base/vise.ini",262144),false) { return "Vérifier les chemins dans vise.ini" }
+    ""
+}
+
+priv fn hybrid_state(root: str) -> Hybrid needs { std.sys.Fs } {
+    let h = Hybrid {}
+    if !suspect_profile(root) { return move h }
+    h.detected = true
+    let reason = check_pair(root,mut h)
+    h.ready = reason.is_empty()
+    h.reason = move reason
+    move h
+}
+
+priv fn marker_field(value: str, prefix: str, width: u64) -> bool {
+    if !value.starts_with(prefix) || value.len() != prefix.len()+width { return false }
+    let nonzero = false
+    for i in prefix.len()..value.len() {
+        let b = value.byte(i)
+        if (b < 48 || b > 57) && (b < 65 || b > 70) { return false }
+        if b != 48 { nonzero = true }
+    }
+    nonzero
+}
+
+priv fn native_marker(line: str, host: str) -> Vec<str> {
+    if !line.starts_with("[") || line.len() > 240 { return [] }
+    let pivot = line.find("] G6MS/2 NATIVE $host ") ?? return []
+    if pivot > 24 || (host == "VISE" && !line.starts_with("[INFO] ")) { return [] }
+    let tail = line[pivot+2..].clone()
+    let fields = tail.split(" ")
+    if fields.len() != 10 || !marker_field(fields[3],"pid=",8) || !marker_field(fields[4],"start=",16) ||
+        !marker_field(fields[5],"at=",16) || !marker_field(fields[6],"dir=",16) || !marker_field(fields[7],"site=",16) ||
+        !one_of(fields[8],"|pair=0|pair=1|") || !fields[9].starts_with("api=") { return [] }
+    let result: Vec<str> = []
+    for item in fields { result.push(item.clone()) }
+    move result
+}
+
+priv fn session_logs(mut h: Hybrid, vise: str, hook: str) {
+    let a: Vec<str> = []
+    let b: Vec<str> = []
+    h.viseLoaded = 0
+    h.hookLoaded = 0
+    h.compat.clear()
+    h.pid = ""
+    h.live.clear()
+    h.proof = "absent"
+    for raw in vise.split("\n") {
+        let line = raw.trim()
+        if line.starts_with("[INFO] loaded plugin '") && line.ends_with(".asi'") { h.viseLoaded += 1 }
+        if line.contains("] G6MS/") { a = native_marker(line,"VISE") }
+    }
+    for raw in hook.split("\n") {
+        let line = raw.trim()
+        if line.contains("]   Loaded  ") && line.ends_with(".asi") { h.hookLoaded += 1 }
+        if line.contains("] G6MS/") { b = native_marker(line,"VICEHOOK") }
+        if line.contains("on ViceHook's VISE host") {
+            let begin = line.find("VISE plugin ") ?? continue
+            let end = line.find(".asi:") ?? continue
+            if begin+12 < end && end-begin < 160 { h.compat.push(std.text.lower(line[begin+12..end+4])) }
+        }
+    }
+    if a.is_empty() || b.is_empty() { return }
+    h.proof = "distinct"
+    if a[3] != b[3] || a[4] != b[4] || a[6] != b[6] || a[7] != b[7] { return }
+    h.proof = "incomplete"
+    if a[8] == "pair=1" || b[8] == "pair=1" {
+        h.proof = "common"
+        h.pid = a[3][4..].clone()
+    }
+}
+
+priv fn read_session(root: str, mut h: Hybrid) needs { std.sys.Fs } {
+    if !h.detected || !native_layout(root) { return }
+    session_logs(mut h,hybrid_text("$root/native/native/vise.log",8388608),hybrid_text("$root/mods/ViceHook.log",8388608))
+}
+
+
+priv fn windows_key(path: str) -> str {
+    std.text.lower(path.replace("\\","/"))
+}
+
+priv fn live_session(root: str, mut h: Hybrid, req: std.json.Value) {
+    if !h.detected { return }
+    let base = windows_key(root)
+    let .Some(list) = req.get_view("windows") else { return }
+    for i in 0..list.len() {
+        let .Some(row) = list.at_view(i) else { continue }
+        if windows_key(field(row,"image")) != "$base/native/native/suspect-native.exe" { continue }
+        let pid = field(row,"pid")
+        if !marker_field(pid,"",8) { continue }
+        let paths = strings(row,"paths")
+        let vise = false
+        let hook = false
+        let active: Vec<str> = []
+        for path in paths {
+            let key = windows_key(path)
+            if key == "$base/native/native/vise_core.dll" { vise = true }
+            if key == "$base/mods/vicehook.dll" { hook = true }
+            if key.starts_with("$base/") && (key.ends_with(".asi") || key.ends_with(".dll")) {
+                active.push(key[base.len()+1..].clone())
+            }
+        }
+        if !vise || !hook { continue }
+        h.proof = "live"
+        h.pid = pid.clone()
+        h.live = move active
+        return
+    }
+}

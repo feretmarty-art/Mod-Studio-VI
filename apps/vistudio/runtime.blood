@@ -1,0 +1,102 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv const PARTS: [str;6] = ["ViceHook.dll","ViceLua.asi","ViceMenu.asi","ViceLuau.asi","ViceJS.asi","ViceModSdk.asi"]
+
+priv fn engine_root(base: str, ix: u64) -> str {
+    "$base/Laboratoire/${ENGINES[ix]}"
+}
+
+priv fn lab_path(base: str, root: str, rel: str) -> bool {
+    if base.is_empty() || !safe_parts(rel) { return false }
+    if root == engine_root(base,1) {
+        for name in PARTS { if rel == "mods/$name" { return true } }
+    }
+    if root != engine_root(base,0) { return false }
+    if one_of(rel,"|plugins/vise-luau.asi|plugins/vise-menu.asi|plugins/vise-mnk.asi|plugins/vise-textures.asi|plugins/vise-vfs.asi|") { return true }
+    if one_of(rel,"|vise_core.dll|vise-bundle.json|SHA256SUMS.txt|") { return true }
+    if rel.starts_with("profiles/") && rel.ends_with(".json") && rel.split("/").len() == 2 { return true }
+    false
+}
+
+priv fn plan_part(mut p: Plan, path: str, data: Vec<u8>) needs { std.sys.Fs } {
+    if !safe_parts(path) || data.is_empty() || data.len() > 100663296 { p.errors.push("Composant invalide · $path"); return }
+    let dest = "${p.record.root}/$path"
+    if exists(dest) || exists("$dest.disabled") { p.errors.push("Composant déjà présent · $path"); return }
+    if kind_of(path) == "Module" && !module_x64(data.view_of()) { p.errors.push("Module invalide · $path"); return }
+    p.record.items.push(Entry { rel: path.clone(), digest: fingerprint(data.view_of()), size: data.len() })
+    p.payloads.push(data.clone())
+    p.bytes += data.len()
+}
+
+priv fn vise_plan(mut p: Plan, archive: zip.Archive, version: str) -> str needs { std.sys.Fs } {
+    let prefix = "VISE-Runner-Bundle-$version-windows-x64/"
+    let bytes = archive.bytes("${prefix}vise-bundle.json",LIMITS) ?? return "Manifeste VISE absent"
+    let meta = std.json.Value.parse_bytes(bytes.view_of()) ?? return "Manifeste illisible"
+    if field(meta,"version") != version || field(meta,"platform") != "windows-x64" || field(meta,"core_library") != "vise_core.dll" ||
+        field(meta,"schema") != "vise.bundle_manifest.v1" { return "Distribution VISE non reconnue" }
+    let plugins = strings(meta,"bundled_plugins")
+    let kept = strings(meta,"preserved_user_files")
+    let checks = archive.bytes("${prefix}SHA256SUMS.txt",LIMITS) ?? return "Empreintes VISE absentes"
+    let text = checks.to_str() ?? return "Empreintes VISE illisibles"
+    let targets: Set<str> = Set.new()
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        if line.len() < 67 || !line.is_char_boundary(64) || !line.is_char_boundary(66) { return "Ligne d’empreinte incorrecte" }
+        let path = line[66..].clone()
+        if (!safe_parts(path) && path != "plugins/.disabled/vise-console.asi") || targets.contains(path) { return "Nom VISE incorrect · $path" }
+        targets.insert(path.clone())
+        let data = archive.bytes("$prefix$path",LIMITS) ?? return "Fichier VISE manquant · $path"
+        if fingerprint(data.view_of()) != line[0..64] { return "Empreinte incorrecte · $path" }
+        if kept.contains(path) { continue }
+        if path == "vise_core.dll" || path == "vise-bundle.json" ||
+            (plugins.contains(path) && path.starts_with("plugins/") && path.ends_with(".asi")) ||
+            (path.starts_with("profiles/") && path.ends_with(".json")) {
+            plan_part(mut p,path,data)
+        }
+    }
+    if targets.len()+1 != archive.entries().len || !targets.contains("vise_core.dll") { return "Liste des composants incomplète" }
+    for name in plugins {
+        if !targets.contains(name) || !name.starts_with("plugins/") || !name.ends_with(".asi") { return "Extension manquante · $name" }
+    }
+    plan_part(mut p,"SHA256SUMS.txt",checks)
+    p.notes.push("VISE · ABI ${field(meta,"abi")} · build ${field(meta,"target_build")}")
+    ""
+}
+
+priv fn prepare_engine(s: State, ix: u64) -> Plan needs { std.sys.Fs, std.sys.Process } {
+    let p = Plan {}
+    p.record.root = engine_root(s.base,ix)
+    let r = release_info(s.curl,ix)
+    if r.items.is_empty() || s.engines[ix].items.is_empty() { p.errors.push("Publication officielle indisponible"); return move p }
+    let a = r.items[0]
+    p.record.title = "${ENGINES[ix]} ${r.version}"
+    if s.engines[ix].items[0].digest != a.digest || !publisher_proof(s.curl,ix,r,a) { p.errors.push("Actualiser la publication et le ZIP"); return move p }
+    let path = engine_file(s.base,a)
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path,134217728) ?? { p.errors.push("Télécharger le ZIP officiel"); return move p }
+    if fingerprint(raw.view_of()) != a.digest { p.errors.push("Le ZIP diffère de la publication"); return move p }
+    let zipfile = zip.Archive.from_bytes_with(raw.view_of(),LIMITS) ?? { p.errors.push("Archive illisible"); return move p }
+    p.notes.push("Laboratoire isolé · aucun proxy de lancement, aucun installateur exécuté")
+    p.record.digest = a.digest.clone()
+    if ix == 0 {
+        let error = vise_plan(mut p,zipfile,r.version)
+        if !error.is_empty() { p.errors.push(move error) }
+    } else {
+        let proof = asset_bytes(s.curl,r.proof)
+        let doc = std.json.Value.parse_bytes(proof.view_of()) ?? { p.errors.push("Manifeste manquant"); return move p }
+        let files = get(doc,"files")
+        for j in 0..files.len() {
+            let .Some(part) = files.at_view(j) else { continue }
+            let file = field(part,"path")
+            let data = zipfile.bytes(file,LIMITS) ?? { p.errors.push("Fichier absent · $file"); continue }
+            if fingerprint(data.view_of()) != field(part,"sha256") { p.errors.push("Composant altéré · $file") }
+        }
+        for j in 0..PARTS.len() {
+            if j > 0 && !s.parts[j] { continue }
+            let name = PARTS[j]
+            let data = zipfile.bytes("bin/$name",LIMITS) ?? { p.errors.push("Fichier absent · $name"); continue }
+            plan_part(mut p,"mods/$name",data)
+        }
+    }
+    move p
+}

@@ -1,0 +1,197 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+// Shared prerequisites stay with the profile when an individual mod is disabled.
+// Only the installer can supply their bytes. Never use an ASI from a mod ZIP.
+priv struct Support {
+    wanted: Vec<str> = []
+    additions: Vec<Entry> = []
+    payloads: Vec<Vec<u8>> = []
+}
+
+priv fn want(mut s: Support, rel: str) {
+    if !s.wanted.contains(rel) && s.wanted.len() < 256 { s.wanted.push(rel.clone()) }
+}
+
+priv fn runtime_path(id: str) -> str {
+    match id {
+        "vise-menu" => "native/native/plugins/vise-menu.asi"
+        "vise-luau" => "native/native/plugins/vise-luau.asi"
+        "viceluau" => "mods/ViceLuau.asi"
+        "vicelua" => "mods/ViceLua.asi"
+        "vicejs" => "mods/ViceJS.asi"
+        "vicemenu" => "mods/ViceMenu.asi"
+        "vicemodsdk" => "mods/ViceModSdk.asi"
+        _ => ""
+    }
+}
+
+priv fn declared(mut p: Plan, id: str, ready: bool) {
+    if ready {
+        if id == "vise" || id == "vicehook" { return }
+        let path = runtime_path(id)
+        if !path.is_empty() { want(mut p.support,path); return }
+        return
+    }
+    p.notes.push("Prérequis à vérifier · $id")
+}
+
+priv fn support_hash(h: Hybrid, rel: str) -> str {
+    if !h.ready || !safe_parts(rel) { return "" }
+    let name = leaf(rel)
+    if name.ends_with(".luau") && (rel == "native/native/scripts/lib/$name" || rel == "mods/scripts/lib/$name") {
+        return component_hash(h.vise,name)
+    }
+    if !name.ends_with(".asi") || runtime_path(std.text.lower(name[0..name.len()-4])) != rel { return "" }
+    component_hash(if rel.starts_with("mods/") { h.hook.clone() } else { h.vise.clone() },name)
+}
+
+// Scan literal imports without evaluating code, ignoring quoted text and comments.
+priv fn scan_luau(mut s: Support, source: str, vise: bool) {
+    let prefix = if vise { "native/native/scripts/lib" } else { "mods/scripts/lib" }
+    if vise { want(mut s,runtime_path("vise-luau")) } else { want(mut s,runtime_path("viceluau")) }
+    let i: u64 = 0
+    while i < source.len() && s.wanted.len() < 256 {
+        let c = source.byte(i)
+        if c == 34 || c == 39 || c == 96 {
+            i += 1
+            while i < source.len() {
+                let q = source.byte(i)
+                i += 1
+                if q == c { break }
+                if q == 92 { i += 1 }
+            }
+            continue
+        }
+        if c == 45 && i+1 < source.len() && source.byte(i+1) == 45 {
+            if source[i..].starts_with("--[[") {
+                let end = source.find_from("]]",i+4) ?? break
+                i = end+2
+            } else { i = source.find_from("\n",i+2) ?? break }
+            continue
+        }
+        if c == 118 && vise && source[i..].starts_with("vise.ui") { want(mut s,runtime_path("vise-menu")) }
+        if c == 114 && source[i..].starts_with("require") {
+            let arg = source[i+7..].trim()
+            if arg.starts_with("(") { arg = arg[1..].trim() }
+            if arg.starts_with("\"") || arg.starts_with("'") {
+                let end = arg.find_from(arg[0..1],1) ?? break
+                let name = arg[1..end]
+                if !name.contains("/") && !name.contains(".") && safe_parts(name) { want(mut s,"$prefix/$name.luau") }
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn inspect_scripts(mut p: Plan) needs { std.sys.Fs } {
+    let total: u64 = 0
+    for i in 0..p.record.items.len() {
+        let path = std.text.lower(p.record.items[i].rel)
+        if path == "mods/phone-kit.asi" && !exists("${p.record.root}/mods/PhoneKit/phone-kit-host.exe") {
+            p.errors.push("Phone Kit incomplet · installer l’hôte officiel mods/PhoneKit/phone-kit-host.exe avant ce mod")
+        }
+        if path.ends_with(".luau") {
+            let vise = path.starts_with("native/native/scripts/") || path.starts_with("native/native/packages/")
+            if !vise && !path.starts_with("mods/scripts/") && !path.starts_with("mods/packages/") { continue }
+            total += p.payloads[i].len()
+            if total > 33554432 { p.errors.push("Scripts Luau supérieurs à 32 Mio · diviser le lot"); return }
+            let src = p.payloads[i].to_str() ?? { p.errors.push("Script Luau illisible · $path"); continue }
+            scan_luau(mut p.support,src,vise)
+        } else if path.starts_with("mods/js/") && path.ends_with(".js") {
+            if path.split("/").len() != 3 { p.errors.push("ViceJS attend le script directement dans mods/js · $path") }
+            want(mut p.support,runtime_path("vicejs"))
+        } else if path.starts_with("mods/scripts/") && path.ends_with(".lua") {
+            let id = if exists("${p.record.root}/mods/ViceMenu.asi") || p.support.wanted.contains("mods/ViceMenu.asi") { "vicemenu" } else { "vicelua" }
+            want(mut p.support,runtime_path(id))
+        }
+    }
+}
+
+priv fn preflight(base: str, mut p: Plan) needs { std.sys.Fs } {
+    if !p.errors.is_empty() || p.record.items.is_empty() { return }
+    let h = hybrid_state(p.record.root)
+    if !h.ready { return }
+    inspect_scripts(mut p)
+    resolve_support(base,h,mut p)
+}
+
+priv fn resolve_support(base: str, h: Hybrid, mut p: Plan) needs { std.sys.Fs } {
+    let root = p.record.root.clone()
+    let supplied: Set<str> = Set.new()
+    for e in p.record.items { supplied.insert(std.text.lower(e.rel)) }
+    let total: u64 = 0
+    let i: u64 = 0
+    while i < p.support.wanted.len() {
+        let rel = p.support.wanted[i].clone()
+        i += 1
+        if supplied.contains(std.text.lower(rel)) { continue }
+        let lib = rel.ends_with(".luau")
+        let name = leaf(rel)
+        let version = if !lib && rel.starts_with("mods/") { h.hook } else { h.vise }
+        let expected = support_hash(h,rel)
+        let dest = "$root/$rel"
+        if !clean_parents(root,rel) || exists("$dest.disabled") || exists("$root/native/native/plugins/.disabled/$name") {
+            p.errors.push("Prérequis désactivé ou chemin non sûr · $rel")
+            continue
+        }
+        if !lib && hybrid_conflict(root,rel,p.record.items) { p.errors.push("Prérequis présent sur l’autre moteur · $name"); continue }
+        let present = std.sys.Fs.exists(dest) ?? true
+        if expected.is_empty() && !present { p.errors.push("Bibliothèque manquante · ajouter $rel au lot"); continue }
+        let src = if present { dest.clone() } else { "$base/Ressources/Prerequis/$version/$name" }
+        let data = std.sys.Fs.read_regular_bounded_nofollow(src,33554432) ?? {
+            p.errors.push("Prérequis illisible · $name · $version")
+            continue
+        }
+        let digest = fingerprint(data.view_of())
+        if data.len() == 0 || (!expected.is_empty() && expected != digest) || (!lib && expected.is_empty()) {
+            p.errors.push("Version incompatible · $name · attendu $version · aucun remplacement")
+            continue
+        }
+        if lib {
+            total += data.len()
+            if total > 33554432 { p.errors.push("Bibliothèques Luau supérieures à 32 Mio · diviser le lot"); return }
+            let code = data.to_str() ?? { p.errors.push("Bibliothèque illisible · $name"); continue }
+            scan_luau(mut p.support,code,rel.starts_with("native/"))
+        }
+        let entry = Entry { rel: rel.clone(), size: data.len(), digest: digest.clone() }
+        p.record.shared.push(entry.clone())
+        if !present {
+            p.support.additions.push(move entry)
+            p.support.payloads.push(data.into_vec())
+        }
+    }
+    if p.support.wanted.len() >= 256 { p.errors.push("Trop de dépendances de scripts · diviser le lot") }
+}
+
+priv fn undo_shared(root: str, items: Vec<Entry>, count: u64) needs { std.sys.Fs } {
+    for i in 0..count {
+        let e = items[i]
+        let path = "$root/${e.rel}"
+        if clean_parents(root,e.rel) && path_hash(path) == e.digest { std.sys.Fs.remove(path) ?? continue }
+    }
+}
+
+priv fn install_shared(root: str, h: Hybrid, s: Support) -> str needs { std.sys.Fs } {
+    if s.payloads.len() != s.additions.len() { return "Prérequis incomplets" }
+    for i in 0..s.additions.len() {
+        let e = s.additions[i]
+        let dest = "$root/${e.rel}"
+        let folder = std.path.parent_in(.Windows,dest) ?? return "Chemin de prérequis invalide"
+        if !h.ready || !native_layout(root) || !clean_parents(root,e.rel) || exists(dest) || exists("$dest.disabled") ||
+            exists("$root/native/native/plugins/.disabled/${leaf(e.rel)}") || support_hash(h,e.rel) != e.digest ||
+            fingerprint(s.payloads[i].view_of()) != e.digest || (e.rel.ends_with(".asi") && hybrid_conflict(root,e.rel,[])) {
+            return "Prérequis modifié · refaire l’analyse · ${e.rel}"
+        }
+        std.sys.Fs.make_dir_all(folder) ?? return "Dossier inaccessible · $folder"
+    }
+    for i in 0..s.additions.len() {
+        let e = s.additions[i]
+        let dest = "$root/${e.rel}"
+        if !clean_parents(root,e.rel) || !write_new(dest,s.payloads[i].view_of()) || path_hash(dest) != e.digest {
+            undo_shared(root,s.additions,i)
+            return "Échec de copie du prérequis · ${e.rel}"
+        }
+    }
+    ""
+}

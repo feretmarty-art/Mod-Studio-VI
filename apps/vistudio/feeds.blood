@@ -1,0 +1,134 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+@derive(std.Json)
+priv struct FeedInfo {
+    url: str = ""
+    name: str = ""
+    kind: str = ""
+    enabled: bool = true
+    last: str = ""
+    error: str = ""
+    count: u64 = 0
+}
+
+@derive(std.Json)
+priv struct Feed {
+    info: FeedInfo = FeedInfo {}
+    rows: Vec<Mod> = []
+}
+
+priv fn feed_id(url: str, page: str) -> str {
+    let raw = std.bytes.of_str("$url\n$page")
+    "feed:${fingerprint(raw.view_of())[..24]}"
+}
+
+priv fn read_feeds(base: str) -> Vec<Feed> needs { std.sys.Fs } {
+    let text = read_small("$base/Donnees/sources.json",25165824)
+    if text.is_empty() { return [] }
+    std.json.decode<Vec<Feed>>(text) ?? []
+}
+
+priv fn attach_feeds(mut s: State) needs { std.sys.Fs } {
+    s.feeds.clear()
+    for f in move read_feeds(s.base) {
+        s.feeds.push(f.info.clone())
+        if !f.info.enabled { continue }
+        for row in move f.rows {
+            if !row.id.starts_with("feed:") || !row.page.starts_with("https://") { continue }
+            row.source = f.info.name.clone()
+            row.direct = false
+            row.hash = ""
+            row.url = ""
+            row.rules.clear()
+            s.catalog.mods.push(move row)
+        }
+    }
+}
+
+priv fn store_feed(base: str, req: std.json.Value) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let op = field(req,"op")
+    let url = field(req,"value")
+    if !url.starts_with("https://") || url.len() > 1300 { return "Adresse HTTPS requise" }
+    let feeds = read_feeds(base)
+    let path = "$base/Donnees/sources.json"
+    if feeds.is_empty() && exists(path) && read_small(path,25165824).trim() != "[]" { return "Fichier de sources illisible · conservé" }
+    let i = for n in 0..feeds.len() { if feeds[n].info.url == url { break n } } else { feeds.len() }
+    let fresh = i == feeds.len()
+    if fresh && op != "feedCreate" { return "Source introuvable" }
+    if op == "feedCreate" && !fresh { return "Cette source est déjà enregistrée" }
+    let msg = "Source actualisée"
+    if op == "feedRemove" {
+        let _ = feeds.remove(i) ?? return "Source introuvable"
+        msg = "Source retirée"
+    } else if op == "feedToggle" {
+        feeds[i].info.enabled = !feeds[i].info.enabled
+        msg = if feeds[i].info.enabled { "Source activée" } else { "Source en pause" }
+    } else {
+        let error = field(req,"error")
+        if !error.is_empty() {
+            if fresh { return error.clone() }
+            feeds[i].info.error = cut(error,200)
+            msg = "Échec de lecture · dernier index conservé"
+        } else {
+            if fresh {
+                if feeds.len() >= 24 { return "Limite de 24 sources personnelles" }
+                let name = "Perso · ${cut(field(req,"name"),48)}"
+                for f in feeds { if std.text.lower(f.info.name) == std.text.lower(name) { return "Nom déjà utilisé · choisir un autre nom" } }
+                feeds.push(Feed { info: FeedInfo { url: url.clone(), name: move name } })
+                msg = "Source ajoutée"
+            }
+            let .Some(items) = req.get_view("items") else { return "Aucune fiche" }
+            let rows: Vec<Mod> = []
+            let seen: Set<str> = Set.new()
+            for n in 0..items.len() {
+                if rows.len() >= 400 { break }
+                let .Some(item) = items.at_view(n) else { continue }
+                let page = field(item,"page")
+                let title = cut(field(item,"title"),150)
+                if !page.starts_with("https://") || page.len() > 1300 || seen.contains(page) || title.is_empty() { continue }
+                seen.insert(page.clone())
+                let row = Mod { id: feed_id(url,page), source: feeds[i].info.name.clone(), title: move title,
+                    author: cut(field(item,"author"),80), page: page.clone(), category: "Divers",
+                    release: cut(field(item,"release"),48), summary: cut(field(item,"summary"),450),
+                    date: cut(field(item,"date"),32), published: cut(field(item,"published"),32) }
+                let image = field(item,"image")
+                if picture_url(image) { row.photos.push(image.clone()) }
+                row.search = std.text.lower("${row.title} ${row.author} ${row.summary} ${row.page} ${row.source}")
+                rows.push(move row)
+            }
+            if rows.is_empty() { return "Aucune fiche valide · index conservé" }
+            // RSS and recently published pages rotate. Retain older discoveries up to the per-source limit.
+            for old in feeds[i].rows {
+                if rows.len() >= 400 { break }
+                if !seen.contains(old.page) { rows.push(old.clone()) }
+            }
+            feeds[i].info.count = rows.len()
+            feeds[i].info.kind = cut(field(req,"kind"),40)
+            feeds[i].info.last = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
+            feeds[i].info.error = ""
+            feeds[i].rows = move rows
+        }
+    }
+    let bytes = std.bytes.of_str(std.json.encode(feeds))
+    if bytes.len() > 25165824 { return "Index trop grand · retirer une source" }
+    std.sys.Fs.write_atomic(path,bytes.view_of()) ?? return "Enregistrement des sources impossible"
+    move msg
+}
+
+priv fn feed_command(mut s: State, req: std.json.Value) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if s.private_mode { s.note = "Quitter la session privée pour modifier les sources"; return false }
+    s.note = store_feed(s.base,req)
+    if field(req,"op") == "feedBackground" || !one_of(s.note,"|Source ajoutée|Source actualisée|Source retirée|Source activée|Source en pause|Échec de lecture · dernier index conservé|") { return false }
+    let old = std.mem.take(mut s.catalog.mods)
+    s.catalog = load_store(s.base)
+    load_index(mut s)
+    highlights(mut s)
+    let when = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
+    let date = s.sync.date.clone()
+    sync_delta(Catalog {mods:move old},s.catalog,mut s.sync,when)
+    s.sync.date = move date
+    let bytes = std.bytes.of_str(std.json.encode(s.sync))
+    std.sys.Fs.write_atomic("${s.base}/Donnees/sync.json",bytes.view_of()) ?? { s.note = "Bilan non enregistré"; return true }
+    true
+}

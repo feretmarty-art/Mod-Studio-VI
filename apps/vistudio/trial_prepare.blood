@@ -1,0 +1,82 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv fn used_key(profile: Profile, value: str) -> bool {
+    for b in profile.bindings {
+        if b.kind == "volume" || b.kind == "version" { continue }
+        if b.value == value { return true }
+        if b.kind == "VISE" && one_of(value,"|INSERT|F4|") && one_of(b.value,"|INSERT|F4|") { return true }
+    }
+    false
+}
+
+priv fn configure_keys(mut plan: Plan, trial: Trial, profile: Profile, edits: Vec<str>) {
+    if edits.len() != trial.candidates.len() { plan.errors.push("Configuration périmée · refaire le test"); return }
+    let changed: Set<str> = Set.new()
+    for n in 0..edits.len() {
+        let b = trial.candidates[n]
+        let value = edits[n]
+        if value == b.value { continue }
+        if !b.choices.contains(value) || used_key(profile,value) || trial.keys.contains(value) || changed.contains(value) {
+            plan.errors.push("Touche indisponible · $value")
+            return
+        }
+        changed.insert(value.clone())
+    }
+    for i in 0..plan.record.items.len() {
+        let e = plan.record.items[i].clone()
+        for n in 0..edits.len() {
+            let b = trial.candidates[n]
+            if b.rel != e.rel || edits[n] == b.value || b.digest != e.digest { continue }
+            let text = plan.payloads[i].to_str() ?? { plan.errors.push("Script illisible"); return }
+            let revised = remapped(text,b,edits[n])
+            if revised.is_empty() { plan.errors.push("Réglage introuvable · ${b.rel}"); return }
+            let data = std.bytes.of_str(revised)
+            plan.record.items[i].digest = fingerprint(data.view_of())
+            plan.record.items[i].size = data.len()
+            plan.payloads[i] = move data
+            plan.notes.push("${leaf(e.rel)} · ${b.value} → ${edits[n]}")
+            let _ = changed.remove(edits[n])
+        }
+    }
+    if changed.len() != 0 { plan.errors.push("Le script testé ne figure plus dans l’aperçu") }
+}
+
+priv fn prepare_trial(mut s: State, k: u64, req: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let t = s.trial.clone()
+    let m = s.catalog.mods[k].clone()
+    if !t.inspected || !t.blocked.is_empty() || t.id != m.id || active_root(s) != t.root || field(req,"root") != t.root ||
+        field(req,"release") != m.release || field(req,"digest") != t.digest { return "Profil ou archive modifié · relancer le test" }
+    reload(mut s)
+    if !s.profile.hybrid.ready { return "Réactiver le mode hybride et refaire le test" }
+    s.plan = Plan {}
+    s.tab = 1
+    if s.trial_path.is_empty() {
+        if t.digest != m.hash { return "Publication modifiée · relancer le test" }
+        let msg = download(mut s,k)
+        if s.tab != 22 { return move msg }
+    } else {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(s.trial_path,536870912) ?? return "ZIP local indisponible"
+        if fingerprint(data.view_of()) != t.digest { return "Le ZIP a changé · refaire le test" }
+        let p = Plan {}
+        p.record.root = t.root.clone()
+        p.record.title = m.title.clone()
+        p.record.digest = t.digest.clone()
+        p.notes.push("Archive locale · ${t.archive} · SHA-256 · ${t.digest}")
+        let rules: Vec<Rule> = []
+        if t.verified { rules = m.rules.clone() }
+        engine_minimum(mut p,s.profile.hybrid,m)
+        for id in m.deps { declared(mut p,id,true); p.manifest_deps.push(id.clone()) }
+        inspect(mut p,data.view_of(),"auto",rules,catalog_host(m))
+        if t.verified { mark_publication(mut p,0,m) }
+        complete_manifest(s,mut p)
+        preflight(s.base,mut p)
+        s.plan = move p
+        s.paths.clear()
+        s.tab = 22
+        s.back = 1
+    }
+    if s.plan.errors.is_empty() { configure_keys(mut s.plan,t,s.profile,strings(req,"edits")) }
+    s.planned_at = std.sys.Clock.now()
+    "Contrôler les fichiers et les réglages avant installation"
+}

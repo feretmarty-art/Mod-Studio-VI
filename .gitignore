@@ -1,0 +1,36 @@
+# Local installations, game data and diagnostic output
+/Donnees/
+/Laboratoire/
+/Telechargements/
+/Exports/
+/GTA6 Mod Studio Blood/
+/Tests locaux/
+/Ressources/
+/Mod Studio VI/
+*.log
+*.dmp
+*.user
+*.suo
+*.pfx
+*.key
+.env
+.env.*
+.vs/
+.idea/
+.local-blood/
+node_modules/
+bin/
+obj/
+dist/
+build/
+.cache/
+*.exe
+*.dll
+*.asi
+*.pdb
+*.zip
+*.7z
+*.rar
+*.db
+*.db-*
+*.sqlite*

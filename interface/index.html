@@ -1,0 +1,65 @@
+<!doctype html>
+<!-- Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root. -->
+<html lang="fr">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'self'; font-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://raw.githubusercontent.com https://git.gtahub.st https://img.gta6-mods.fr https://gta6-mods.fr https://vise.website https://opengraph.githubassets.com https://user-images.githubusercontent.com https://github.com https://avatars.githubusercontent.com https://repository-images.githubusercontent.com https://i.imgur.com https://codefloe.com https://gitlab.com https://codeberg.org; object-src 'none';base-uri 'none'; form-action 'none'"
+  />
+  <meta name="referrer" content="no-referrer" />
+  <title>Mod Studio VI</title>
+  <link rel="stylesheet" href="studio.css" />
+  <body style="background: #0c0e11; margin: 0">
+    <section id="startup" aria-label="Démarrage de Mod Studio VI" role="status">
+      <div class="startup-brand">
+        <svg class="startup-mark" viewBox="0 0 232 148" aria-hidden="true">
+          <defs>
+            <linearGradient id="startup-gold" x1="0" y1="0" x2=".65" y2="1">
+              <stop stop-color="#ffeb9c" />
+              <stop offset=".45" stop-color="#ffd03d" />
+              <stop offset="1" stop-color="#ffa416" />
+            </linearGradient>
+            <linearGradient id="startup-glint">
+              <stop stop-color="#fff" stop-opacity="0" />
+              <stop offset=".55" stop-color="#fff" stop-opacity=".8" />
+              <stop offset="1" stop-color="#fff" stop-opacity="0" />
+            </linearGradient>
+            <path id="launch-v" d="M11 10H53L84 83L122 10H164L98 138H67Z" />
+            <path id="launch-i" d="M181 10H220L154 138H115Z" />
+            <clipPath id="startup-clip">
+              <use href="#launch-v" />
+              <use href="#launch-i" />
+            </clipPath>
+          </defs>
+          <g fill="#22201a" stroke="#9e8446" stroke-width="1.5">
+            <use href="#launch-v" />
+            <use href="#launch-i" />
+          </g>
+          <g fill="url(#startup-gold)" clip-path="url(#startup-clip)">
+            <g class="startup-v"><rect width="232" height="148" /></g>
+            <g class="startup-i"><rect width="232" height="148" /></g>
+            <g transform="skewX(-27)">
+              <rect
+                class="startup-light"
+                x="-80"
+                width="80"
+                height="148"
+                fill="url(#startup-glint)"
+              />
+            </g>
+          </g>
+        </svg>
+        <strong>Mod Studio VI</strong>
+        <p>Gère tes mods <b>VISE</b> et <b>ViceHook</b> dans un même profil.</p>
+        <p>
+          Le mode hybride répartit les mods entre les deux moteurs et vérifie leur chargement en jeu.
+        </p>
+        <span>Version en développement</span>
+      </div>
+      <button type="button" class="skip-intro"><kbd>Échap</kbd> Passer</button>
+    </section>
+    <div id="root"></div>
+    <script src="studio.js"></script>
+  </body>
+</html>

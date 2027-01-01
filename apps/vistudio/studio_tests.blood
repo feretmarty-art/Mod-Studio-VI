@@ -1,0 +1,590 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+test "Portwatch accepts known forges without opening arbitrary links or treating other sources as GitHub" {
+    for url in ["https://codeberg.org/a/b","https://gitlab.com/a/b","https://codefloe.com/a/b","https://radicle.network/nodes/test"] {
+        assert source_page(url,false)
+        assert !source_page(url,true)
+    }
+    assert !source_page("https://gitlab.com.example.org/other",false)
+    assert !source_page("file:///test",false)
+}
+
+test "A shorter interrupted sync keeps the old tail and shows new and changed records once" {
+    let a = port_mod(std.json.Value.parse(r#"{"id":"a","name":"A"}"#)?)
+    let b = port_mod(std.json.Value.parse(r#"{"id":"b","name":"B"}"#)?)
+    let c = port_mod(std.json.Value.parse(r#"{"id":"c","name":"C"}"#)?)
+    let old = Catalog { mods: [a.clone(),b.clone()] }
+    a.release = "2.0"
+    let current = Catalog { mods: [a.clone(),c.clone()] }
+    complete_partial(mut current,old.mods,"Portwatch")
+    assert current.mods.len() == 3 && current.mods[0].release == "2.0"
+    let stats = SyncStats {}
+    sync_delta(old,current,mut stats,"first")
+    assert stats.added.len() == 1 && stats.added[0] == "port:c"
+    assert stats.changed.len() == 1 && stats.changed[0] == "port:a"
+    sync_delta(current,current,mut stats,"second")
+    assert stats.added.is_empty() && stats.changed.is_empty() && stats.latest[0] == "port:c" && stats.recent == "first"
+}
+
+test "Engine upgrades require an eligible pair and matching publisher versions" {
+    let h = Hybrid { ready: true, vise: "1.2.2", hook: "0.38.1" }
+    assert upgrade_allowed(h,0,"1.2.5") && upgrade_allowed(h,1,"0.39.0")
+    assert !upgrade_allowed(h,0,"1.2.6") && !upgrade_allowed(h,1,"0.38.1")
+    assert !upgrade_allowed(Hybrid {},0,"1.2.5")
+    h.hook = "0.39.0"
+    assert !upgrade_allowed(h,1,"0.39.0")
+    assert support_hash(h,"mods/ViceLuau.asi").len() == 64
+}
+
+test "Post-update failure rolls back known files without overwriting later edits" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/profile/mods")?
+        std.sys.write_text("/profile/mods/demo.ini","old")?
+        let before = std.bytes.of_str("old")
+        let after = std.bytes.of_str("new")
+        let changes: Vec<Change> = [Change { rel: "mods/demo.ini", old: fingerprint(before.view_of()), next: fingerprint(after.view_of()), bytes: move after }]
+        assert backup_engine("/profile","/copy",changes)
+        let msg = apply_engine("/profile","/copy",0,changes)
+        assert msg.contains("restaurée") && std.sys.Fs.read_text("/profile/mods/demo.ini")? == "old"
+        std.sys.write_text("/profile/mods/demo.ini","user")?
+        assert !restore_engine("/profile","/copy",changes,1)
+        assert std.sys.Fs.read_text("/profile/mods/demo.ini")? == "user"
+    }
+}
+
+test "Speed Trap resolves the matching HUD and Luau library only on VISE" {
+    let code = "local Math = require( 'math_helpers' )\nvise.ui.on_hud(function() end)"
+    let s = Support {}
+    scan_luau(mut s,code,true)
+    scan_luau(mut s,code,true)
+    assert s.wanted.len() == 3
+    assert s.wanted.contains("native/native/plugins/vise-menu.asi")
+    assert s.wanted.contains("native/native/scripts/lib/math_helpers.luau")
+    let v = Support {}
+    scan_luau(mut v,code,false)
+    assert v.wanted.len() == 2
+    assert v.wanted.contains("mods/ViceLuau.asi")
+    assert v.wanted.contains("mods/scripts/lib/math_helpers.luau")
+    let plain = Support {}
+    scan_luau(mut plain,"-- vise.ui\n--[[ require('bogus') ]]\nprint('vise.ui')",true)
+    assert plain.wanted.len() == 1
+}
+
+test "Only the official version and exact runtime paths are trusted" {
+    let h = Hybrid { ready: true, vise: "1.2.2", hook: "0.38.1" }
+    let menu = runtime_path("vise-menu")
+    assert !physical_path(menu)
+    assert support_hash(h,menu) == "86f99490b0fba2d9e6a101ab8466478aa1923494486e96dd6968b8d673ce7109"
+    assert support_hash(h,"mods/vise-menu.asi").is_empty()
+    assert support_hash(h,"mods/ViceJS.asi").len() == 64
+    assert support_hash(h,"mods/scripts/lib/../math_helpers.luau").is_empty()
+    assert component_hash("1.2.5","vise-menu.asi") != support_hash(h,menu)
+    assert component_hash("1.2.6","vise-menu.asi").is_empty()
+}
+
+test "Older installations still appear with no managed prerequisites" {
+    let j = std.json.decode<Journal>(r#"{"root":"abc","title":"foo","digest":"","items":[],"state":"actif","stamp":"tx-1"}"#)?
+    assert j.shared.is_empty() && j.title == "foo"
+}
+
+test "An altered prerequisite or missing module blocks the installation" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/profile/native/native/plugins")?
+        std.sys.Fs.make_dir_all("/profile/mods")?
+        let p = Plan { record: Journal { root: "/profile" } }
+        let h = Hybrid { ready: true, vise: "1.2.2", hook: "0.38.1" }
+        std.sys.write_text("/profile/native/native/plugins/vise-menu.asi","modified")?
+        want(mut p.support,runtime_path("vise-menu"))
+        want(mut p.support,"native/native/scripts/lib/unavailable.luau")
+        resolve_support("/app",h,mut p)
+        assert p.errors.len() == 2 && p.support.additions.is_empty()
+        assert std.sys.Fs.read_text("/profile/native/native/plugins/vise-menu.asi")? == "modified"
+    }
+}
+
+test "Paths stay inside the four mod trees" {
+    for path in ["../bad.ini","mods/../data.lua","plugins/C:/temp/x.dll","C:/mods/test.lua",
+        "mods/.git/head.cfg","mods/backup/main.lua","mods/NUL.txt","mods/file.ini:stream",
+        "scripts/vicehook.dll","mods/TEMP./main.lua","mods/foo.exe","mods/scripts//a.lua",
+        "plugins/ViceLua.asi","plugins/vise_table_merge.dll","mods/aux.txt","plugins/evil.cmd"] {
+        assert !legal(path)
+    }
+    assert legal("mods/Scripts/Test/main.lua")
+    assert route("Bundle/plugins/Car/car.json","auto") == "plugins/Car/car.json"
+    assert route("test.lua","auto") == "mods/scripts/test.lua"
+    assert route("main.dll","auto") == ""
+}
+
+test "An installation can be disabled and restored without replacing edited files" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/studio/Donnees")?
+        std.sys.Fs.make_dir_all("/game/mods")?
+        let z = zip.Archive.new()
+        let content = std.bytes.of_str("return 7")
+        z.put("mods/scripts/test/main.lua",content.view_of(),.Deflated)?
+        z.put("setup.exe",content.view_of(),.Stored)?
+        std.sys.Fs.write("/input.zip",z.to_bytes())?
+        let p = prepare("/game",["/input.zip"],"auto")
+        assert p.errors.is_empty()
+        assert p.record.items.len() == 1
+        assert !exists("/game/mods/scripts/test/main.lua")
+        let _ = commit("/studio",mut p)
+        assert !exists("/game/mods/scripts/test/main.lua")
+        p.armed = true
+        let _ = commit("/studio",mut p)
+        assert p.record.state == "actif"
+        assert std.sys.Fs.read_text("/game/mods/scripts/test/main.lua")? == "return 7"
+        assert !exists("/game/setup.exe")
+        assert journal_list("/studio","/game").len() == 1
+        let _ = deploy("/studio",mut p.record,false)
+        assert !exists("/game/mods/scripts/test/main.lua")
+        let _ = deploy("/studio",mut p.record,true)
+        assert exists("/game/mods/scripts/test/main.lua")
+        std.sys.write_text("/game/mods/scripts/test/main.lua","custom")?
+        let _ = deploy("/studio",mut p.record,false)
+        assert std.sys.Fs.read_text("/game/mods/scripts/test/main.lua")? == "custom"
+    }
+}
+
+test "Duplicate paths and traversal block a whole package" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/game/mods")?
+        let z = zip.Archive.new()
+        let raw = std.bytes.of_str("config")
+        z.put("mods/test.ini",raw.view_of(),.Stored)?
+        z.put("mods/TEST.ini",raw.view_of(),.Stored)?
+        z.put("../bad.ini",raw.view_of(),.Stored)?
+        std.sys.Fs.write("/input.zip",z.to_bytes())?
+        let p = prepare("/game",["/input.zip"],"auto")
+        assert p.errors.len() >= 2
+    }
+}
+
+test "Recursive requirements deduplicate cycles and flag two kinds of conflict" {
+    let a = std.json.Value.parse(r#"{"id":"a","name":"Alpha","requires":[{"id":"b"}],"claims":{"hotkeys":["F5"]}}"#)?
+    let b = std.json.Value.parse(r#"{"id":"b","name":"Bravo","requires":[{"id":"a"}],"claims":{"hotkeys":["f5"]},"conflicts":["a"]}"#)?
+    let c = Catalog { mods: [card(a),card(b)] }
+    let q: Vec<str> = []
+    include_deps(c,mut q,"a")
+    assert q.len() == 2
+    assert issues(c,q).len() == 2
+    assert version_rank("1.10.0","1.9.1") == 1
+    assert version_rank("1.0","1") == 0
+}
+
+test "Unsigned store records never become usable" {
+    let raw = std.bytes.of_str("{}")
+    let c = verify_catalog(raw.view_of(),"abcd")
+    assert c.mods.is_empty()
+}
+
+test "Profiles keep library and on-disk file information separate" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/test/mods/scripts")?
+        std.sys.write_text("/test/mods/scripts/demo.lua","return")?
+        std.sys.write_text("/test/mods/test.ini","ink=blue")?
+        let p = inventory("/test")
+        assert p.scripts == 1 && p.config.len() == 1
+        let s = State { base: "/app", profile: move p, prefs: Prefs { root: "/test" } }
+        std.sys.Fs.make_dir_all("/app/Donnees")?
+        let _ = checkpoint(s,false)
+        std.sys.write_text("/test/mods/test.ini","ink=rose")?
+        assert checkpoint(s,true).contains("test.ini")
+    }
+}
+
+test "Channel transports accented labels, arrays and source URLs" {
+    let s = State { base: "/studio", note: "Vérifié" }
+    let bytes = std.bytes.of_str(packet(s,true))
+    let reply = std.json.Value.parse_bytes(bytes.view_of())?
+    assert field(reply,"note") == "Vérifié"
+    assert picture_url("https://img.gta6-mods.fr/a.webp")
+    assert !picture_url("https://img.gta6-mods.fr.example.com/a.webp")
+}
+
+test "Recipe matching preserves paths and rejects ambiguous routes" {
+    let rules: Vec<Rule> = [Rule { source: "data/**", dest: "mods/resources/" },Rule { source: "a.lua", dest: "mods/" }]
+    let hits: Vec<bool> = [false,false]
+    assert mapped("data/test/file.ini",rules,mut hits) == "mods/resources/test/file.ini"
+    assert mapped("a.lua",rules,mut hits) == "mods/a.lua"
+    assert hits[0] && hits[1]
+    assert mapped("outside.lua",rules,mut hits).is_empty()
+    assert !legal("mods/test.RECIPE")
+    assert !module_x64(std.bytes.of_str("MZmalformed").view_of())
+    assert !plan_expired(12,900000000011)
+    assert plan_expired(12,900000000012)
+    assert plan_expired(12,10)
+}
+
+test "Secondary sources remain read only and expose local search" {
+    let row = fr_rows(r#"jet-listing-grid__item href="https://gta6-mods.fr/en/test-car/" elementor-heading-title elementor-size-default">Test &amp; Car</h3>"#)
+    assert row.len() == 1 && row[0].title == "Test & Car"
+    assert matches(row[0],"https://gta6-mods.fr/test-car/")
+    assert !can_download(row[0])
+    let hub = hub_rows(std.bytes.of_str(r#"[{"slug":"sample","title":"Demo","page_url":"file:///bad"}]"#).view_of())
+    assert hub.len() == 1 && hub[0].page == "https://vise.website/"
+    assert !can_download(hub[0])
+}
+
+test "Recent results are sorted and exclude dates outside the week" {
+    let s = State { base: "/studio", since: "2026-12-25", today: "2026-12-31", tab: 1, filter: 17 }
+    let d = std.json.Value.parse(r#"{"id":"x","name":"Demo"}"#)?
+    for date in ["2026-12-25","2026-12-24","2027-01-01","2026-12-31",""] {
+        let m = card(d)
+        m.date = date.clone()
+        s.catalog.mods.push(move m)
+    }
+    results(mut s)
+    assert s.results.len() == 2 && s.results[0] == 3 && s.results[1] == 0
+    assert version_rank("0.7.1-win.18","0.7.1-win.17") > 0
+}
+
+test "VIR1 decoding enforces declared sizes and VISE filters discard installers" {
+    let z = std.compress.deflate.deflate_zlib(std.bytes.of_str("hello").view_of())
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("VIR1")
+    let size: [u8;4] = [5,0,0,0]
+    bytes.push_bytes(size[0..4])
+    bytes.push_bytes(z.view_of())
+    let raw = bytes.into_vec()
+    assert recipe_size(raw.view_of()) == 5
+    raw[4] = 4
+    assert recipe_size(raw.view_of()) == 0
+    assert vise_resource("Bundle/setup.exe") == ""
+    assert vise_resource("Bundle/mods/stream/addon/demo.ztyp") == "mods/stream/addon/demo.ztyp"
+}
+
+test "Diagnostic finds matching lines in local logs only" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/test/mods")?
+        std.sys.write_text("/test/mods/demo.log","ready\nError loading sample\nFPS: 78\n")?
+        let s = State { base: "/app", prefs: Prefs { root: "/test" }, profile: inventory("/test") }
+        let report = log_report(s)
+        assert report.contains("ligne 2") && !report.contains("ready")
+        assert performance(s).contains("78 FPS")
+    }
+}
+
+test "Portable snapshots compare paths and digests, never importing file data" {
+    let before: Vec<Entry> = [Entry { rel: "mods/a.ini", digest: "a", size: 1 }, Entry { rel: "mods/b.ini", digest: "b", size: 1 }]
+    let after: Vec<Entry> = [Entry { rel: "mods/a.ini", digest: "c", size: 1 }, Entry { rel: "mods/c.ini", digest: "d", size: 1 }]
+    let report = compare_entries(before,after)
+    assert report.contains("Modifié ou illisible · mods/a.ini")
+    assert report.contains("Retiré · mods/b.ini")
+    assert report.contains("Ajouté · mods/c.ini")
+    assert compare_entries(before,before).starts_with("Aucun écart")
+}
+
+test "Existing external files get verified backups and only one active owner" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/studio/Donnees")?
+        std.sys.Fs.make_dir_all("/game/mods")?
+        std.sys.write_text("/game/mods/car.ini","car=1")?
+        let s = State { base: "/studio" }
+        s.prefs.root = "/game"
+        reload(mut s)
+        let p = adopt_plan(s,["mods/car.ini"],"Voitures")
+        assert p.errors.is_empty() && p.adopting
+        p.armed = true
+        let _ = commit("/studio",mut p)
+        assert p.record.state == "actif"
+        assert std.sys.Fs.read_text("/game/mods/car.ini")? == "car=1"
+        reload(mut s)
+        let duplicate = adopt_plan(s,["mods/car.ini"],"Autre")
+        assert !duplicate.errors.is_empty()
+        let _ = deploy("/studio",mut p.record,false)
+        assert !exists("/game/mods/car.ini")
+        let _ = deploy("/studio",mut p.record,true)
+        assert std.sys.Fs.read_text("/game/mods/car.ini")? == "car=1"
+    }
+}
+
+test "Repository lookup only accepts standard public GitHub repository URLs" {
+    assert repo_name("https://github.com/Mod-Team/fast_mod.v2/") == "Mod-Team/fast_mod.v2"
+    for url in ["https://github.com/../evil","https://github.com/a/b/releases","https://github.com/a/b%2Fe","https://github.com/a/b?x","https://github.com.example.org/a/b","file:///mods"] {
+        assert repo_name(url).is_empty()
+    }
+}
+
+test "Hybrid routes real paths but never trusts a native prefix from a ZIP" {
+    assert !legal("native/native/plugins/car.asi")
+    assert physical_path("native/native/plugins/car.asi")
+    assert !physical_path("native/native/mods/bad.dll")
+    assert !physical_path("native/native/plugins/StudioPreuveVISE.asi")
+    assert !physical_path("mods/ViceHook.ini")
+    assert hybrid_route("mods/car.asi",true,"","auto","vise") == "native/native/plugins/car.asi"
+    assert hybrid_route("mods/road.asi",true,"","auto","vicehook") == "mods/road.asi"
+    assert hybrid_route("mods/road.asi",true,"","auto","mixed") == ""
+    assert hybrid_route("plugins/phone-kit.asi",true,"vise","auto","vise") == "mods/phone-kit.asi"
+    assert hybrid_route("mods/scripts/demo.luau",true,"","auto","") == "native/native/scripts/demo.luau"
+    assert hybrid_route("mods/scripts/demo.js",true,"","auto","") == "mods/js/demo.js"
+    assert hybrid_route("mods/scripts/demo.lua",true,"","auto","") == "mods/scripts/demo/main.lua"
+    assert hybrid_route("mods/scripts/app/main.lua",false,"","auto","") == "mods/scripts/app/main.lua"
+    assert hybrid_route("mods/stream/addon/a.zdr",true,"vise","auto","") == "native/native/mods/stream/addon/a.zdr"
+}
+
+test "Two engines must report the same native process and at least one peer" {
+    let h = Hybrid {}
+    let tag = "pid=00000858 start=01DD994B07DDB9FA at=01DD994B089CFFBC dir=015200000001F560 site=001A00000002FC46"
+    let a = "[INFO] G6MS/2 NATIVE VISE $tag pair=0 api=1.11"
+    let b = "[12:18:55.233] G6MS/2 NATIVE VICEHOOK $tag pair=1 api=0.38.1"
+    session_logs(mut h,a,b)
+    assert h.proof == "common" && h.pid == "00000858"
+    session_logs(mut h,a,b.replace("pair=1","pair=0"))
+    assert h.proof == "incomplete"
+    session_logs(mut h,a,b.replace("NATIVE","LAB"))
+    assert h.proof == "absent"
+    for value in ["00000858","01DD994B07DDB9FA","015200000001F560","001A00000002FC46"] {
+        session_logs(mut h,a,b.replace(value,value.replace("0","A")))
+        assert h.proof == "distinct"
+    }
+}
+
+test "Suspect profile prevents ambiguous or incomplete installs before staging" {
+    assert routing_ini("[plugins]\nvise_folder=0",true)
+    assert !routing_ini("[plugins]\nvise_folder=1",true)
+    assert !routing_ini("[plugins]\nvise_folder=0\nvise_folder=1",true)
+    assert !routing_ini("[vise]\nscripts_dir=other",false)
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/test/native/native/plugins")?
+        std.sys.Fs.make_dir_all("/test/mods")?
+        std.sys.write_text("/test/mods/sample.asi","existing")?
+        assert hybrid_conflict("/test","native/native/plugins/sample.asi",[])
+        let p = inventory("/test")
+        assert p.hybrid.detected && !p.hybrid.ready
+        let plan = Plan { record: Journal { root: "/test" } }
+        let raw = std.bytes.of_str("demo")
+        inspect(mut plan,raw.view_of(),"auto",[])
+        assert !plan.errors.is_empty() && plan.record.items.is_empty()
+    }
+}
+
+test "Live proof never combines processes or profiles" {
+    let h = Hybrid { detected: true }
+    let sample = "{\"windows\":[{\"image\":\"F:/Test/native/native/suspect-native.exe\",\"pid\":\"00008F58\",\"paths\":[\"F:/Test/mods/ViceHook.dll\",\"F:/Test/native/native/vise_core.dll\"]}]}"
+    live_session("F:/Other",mut h,std.json.Value.parse(sample)?)
+    assert h.live.is_empty()
+    live_session("F:/Test",mut h,std.json.Value.parse(sample.replace("Test/mods","Other/mods"))?)
+    assert h.live.is_empty()
+    live_session("F:\\test",mut h,std.json.Value.parse(sample)?)
+    assert h.proof == "live" && h.live.len() == 2
+}
+
+test "A partial package round trips independent files and never overwrites an occupied path" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/studio/Donnees")?
+        std.sys.Fs.make_dir_all("/studio/Exports")?
+        std.sys.Fs.make_dir_all("/game/mods")?
+        std.sys.write_text("/game/mods/a.ini","1")?
+        std.sys.write_text("/game/mods/b.ini","2")?
+        let s = State { base: "/studio" }
+        s.prefs.root = "/game"
+        reload(mut s)
+        let p = adopt_plan(s,["mods/a.ini","mods/b.ini"],"Test")
+        p.armed = true
+        let _ = commit("/studio",mut p)
+        let a: Vec<str> = ["mods/a.ini"]
+        let b: Vec<str> = ["mods/b.ini"]
+        let _ = deploy("/studio",mut p.record,false,b,true)
+        assert p.record.state == "partiel" && !exists("/game/mods/b.ini")
+        assert std.sys.Fs.read_text("/game/mods/a.ini")? == "1"
+        reload(mut s)
+        assert s.journals[0].items[1].pause == "retiré"
+        assert inspect_selection("/studio",p.record,b,true).contains("Sauvegarde créée")
+        let _ = deploy("/studio",mut p.record,false,a)
+        std.sys.write_text("/game/mods/b.ini","other")?
+        assert deploy("/studio",mut p.record,true,b).contains("déjà présent")
+        assert std.sys.Fs.read_text("/game/mods/b.ini")? == "other"
+        std.sys.Fs.remove("/game/mods/b.ini")?
+        let _ = deploy("/studio",mut p.record,true,b)
+        assert std.sys.Fs.read_text("/game/mods/b.ini")? == "2"
+        assert !exists("/game/mods/a.ini")
+        let _ = deploy("/studio",mut p.record,true,a)
+        assert p.record.state == "actif"
+        std.sys.Fs.remove("/game/mods/a.ini")?
+        let _ = deploy("/studio",mut p.record,true,a,false,true)
+        assert std.sys.Fs.read_text("/game/mods/a.ini")? == "1"
+    }
+}
+
+test "Hotkey edits retain line endings and journal consistency and reject stale controls" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/studio/Donnees")?
+        std.sys.Fs.make_dir_all("/studio/Exports")?
+        std.sys.Fs.make_dir_all("/game/mods/scripts")?
+        let path = "/game/mods/scripts/a.luau"
+        std.sys.write_text(path,"-- key\r\nif vise.input.just_pressed(0x62) then show() end\r\n")?
+        let s = State { base: "/studio" }
+        s.prefs.root = "/game"
+        reload(mut s)
+        let p = adopt_plan(s,["mods/scripts/a.luau"],"Test")
+        p.armed = true
+        let _ = commit("/studio",mut p)
+        let b = s.profile.bindings[0].clone()
+        assert b.value == "NUMPAD2"
+        assert change_binding(s,b,"bad").contains("non disponible")
+        assert change_binding(s,b,"NUMPAD3").contains("appliqué")
+        assert std.sys.Fs.read_text(path)? == "-- key\r\nif vise.input.just_pressed(0x63) then show() end\r\n"
+        assert change_binding(s,b,"F5").contains("modifié")
+        reload(mut s)
+        assert check_copies(s).contains("Aucun écart")
+    }
+}
+
+test "VISE official components can be restored only in the isolated engine lab" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let root = engine_root("/studio",0)
+        std.sys.Fs.make_dir_all("$root/plugins")?
+        std.sys.Fs.make_dir_all("/studio/Donnees")?
+        let p = Plan { armed: true }
+        p.record.root = root.clone()
+        for name in ["vise-menu","vise-luau","vise-mnk","vise-vfs","vise-textures"] {
+            let rel = "plugins/$name.asi"
+            assert !physical_path(rel) && !lab_path("/studio","/game",rel)
+            let data = std.bytes.of_str("test")
+            p.record.items.push(Entry { rel: move rel, size: 4, digest: fingerprint(data.view_of()) })
+            p.payloads.push(move data)
+        }
+        let _ = commit("/studio",mut p)
+        assert p.record.state == "actif" && exists("$root/plugins/vise-menu.asi")
+        let _ = deploy("/studio",mut p.record,false)
+        assert !exists("$root/plugins/vise-menu.asi")
+    }
+}
+
+test "Discovery times persist through later batches and metadata changes" {
+    let a = port_mod(std.json.Value.parse(r#"{"id":"alpha","name":"A","listedAt":1798760000000}"#)?)
+    let b = port_mod(std.json.Value.parse(r#"{"id":"beta","name":"B"}"#)?)
+    assert !a.published.is_empty() && a.date == a.published
+    let stats = SyncStats { recent: "first", latest: ["port:alpha"] }
+    let old = Catalog { mods: [a.clone()] }
+    a.release = "2"
+    let current = Catalog { mods: [a.clone(),b.clone()] }
+    sync_delta(old,current,mut stats,"second")
+    assert stats.changed.len() == 1 && stats.arrivals.len() == 2
+    let saved = std.json.decode<SyncStats>(std.json.encode(stats))?
+    sync_delta(current,current,mut saved,"third")
+    assert saved.arrivals[0].at == "first" && saved.arrivals[1].at == "second"
+    assert saved.added.is_empty() && saved.latest[0] == "port:beta"
+    sync_delta(current,old,mut saved,"fourth")
+    assert saved.arrivals.len() == 1 && saved.arrivals[0].id == "port:alpha"
+}
+
+test "Engine labels separate declared requirements from text and alternate engines" {
+    let m = port_mod(std.json.Value.parse(r#"{"id":"demo","name":"Revised menu","summary":"A revised clock"}"#)?)
+    describe_engine(mut m)
+    assert m.engine.is_empty()
+    m.summary = "A plugin for ViceHook"
+    describe_engine(mut m)
+    assert m.engine == "ViceHook"
+    m.deps = ["vise"]
+    describe_engine(mut m)
+    assert m.engine == "VISE" && m.basis == "Prérequis déclarés"
+    m.deps.push("vicehook")
+    describe_engine(mut m)
+    assert m.engine == "VISE + ViceHook"
+    m.requirements = ["vise ≥ 1.2.5"]
+    let t = Trial {}
+    trial_constraints(mut t,Hybrid { ready: true, vise: "1.2.2", hook: "0.39.0" },m)
+    assert t.blocked.len() == 1
+    let sample = "<h2><span class=\"mod-requirements\"><a>ViceHook</a></span></h2>related: VISE"
+    assert read_hint("fr:test",sample,true).engine == "ViceHook"
+    assert read_hint("git:a/b","Supports VISE or ViceHook",false).engine == "VISE / ViceHook"
+}
+
+test "Simulation scans a manifest and literal hotkeys without creating files or overwriting a collision" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/game/mods/scripts")?
+        let m = port_mod(std.json.Value.parse(r#"{"id":"demo","name":"Demo"}"#)?)
+        let zipfile = zip.Archive.new()
+        let code = std.bytes.of_str("if vise.input.just_pressed(0x62) then return end")
+        let manifest = std.bytes.of_str(r#"{"name":"Demo","requires":["phone-kit"],"conflicts":["old"],"claims":{"hotkeys":["F4"]}}"#)
+        zipfile.put("mods/scripts/demo.luau",code.view_of(),.Stored)?
+        zipfile.put("studio.mod.json",manifest.view_of(),.Stored)?
+        let data = zipfile.to_bytes()
+        let result = Trial { root: "/game" }
+        trial_archive(mut result,"/studio",Hybrid {},m,data.view_of())
+        assert result.inspected && result.count == 1 && result.keys.contains("NUMPAD2") && result.keys.contains("F4")
+        assert result.deps.contains("phone-kit") && result.conflicts.contains("old")
+        assert !exists("/game/mods/scripts/demo.luau") && !exists("/studio/Donnees")
+        std.sys.write_text("/game/mods/scripts/demo.luau","protected")?
+        let again = Trial { root: "/game" }
+        trial_archive(mut again,"/studio",Hybrid {},m,data.view_of())
+        assert !again.blocked.is_empty()
+        assert std.sys.Fs.read_text("/game/mods/scripts/demo.luau")? == "protected"
+    }
+}
+
+test "Personal sources are metadata only and retain the last good index on failure" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/studio/Donnees")?
+        let add = std.json.Value.parse(r#"{"op":"feedCreate","name":"Mods","kind":"JSON","value":"https://example.org/feed","items":[{"title":"A","page":"https://example.org/1","direct":true,"hash":"bad","summary":"VISE"},{"title":"B","page":"https://example.org/1"}]}"#)?
+        let s = State {base:"/studio"}
+        assert feed_command(mut s,add)
+        assert s.feeds.len() == 1 && s.feeds[0].count == 1
+        assert !s.catalog.mods[0].direct && s.catalog.mods[0].hash.is_empty() && s.catalog.mods[0].engine == "VISE"
+        let id = s.catalog.mods[0].id.clone()
+        assert !feed_command(mut s,add)
+        let err = std.json.Value.parse(r#"{"op":"feedUpdate","value":"https://example.org/feed","error":"HTTP 403"}"#)?
+        assert feed_command(mut s,err)
+        assert s.feeds[0].error == "HTTP 403" && s.catalog.mods[0].id == id
+        let toggle = std.json.Value.parse(r#"{"op":"feedToggle","value":"https://example.org/feed"}"#)?
+        assert feed_command(mut s,toggle) && s.catalog.mods.is_empty()
+        assert feed_command(mut s,toggle) && s.catalog.mods[0].id == id
+        let drop = std.json.Value.parse(r#"{"op":"feedRemove","value":"https://example.org/feed"}"#)?
+        assert feed_command(mut s,drop) && s.feeds.is_empty() && s.catalog.mods.is_empty()
+        assert feed_command(mut s,add)
+    }
+}
+
+test "Staging a hotkey edit keeps the input intact and journals the actual bytes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/game/mods/scripts")?
+        std.sys.Fs.make_dir_all("/studio/Donnees")?
+        let zipfile = zip.Archive.new()
+        let code = std.bytes.of_str("if vise.input.just_pressed(0x62) then return end\r\n")
+        zipfile.put("mods/scripts/demo.luau",code.view_of(),.Stored)?
+        let data = zipfile.to_bytes()
+        let p = Plan {}
+        p.record.root = "/game"
+        inspect(mut p,data.view_of(),"auto",[])
+        let profile = Profile {}
+        parse_controls(mut profile,"mods/scripts/demo.luau",code.to_str()?,fingerprint(code.view_of()))
+        let t = Trial { candidates: profile.bindings.clone(), keys:["NUMPAD2"] }
+        configure_keys(mut p,t,profile,["NUMPAD9"])
+        assert p.errors.is_empty() && code.to_str()?.contains("0x62")
+        assert p.payloads[0].to_str()?.contains("0x69")
+        assert p.record.items[0].digest == fingerprint(p.payloads[0].view_of())
+        p.armed = true
+        let _ = commit("/studio",mut p)
+        assert std.sys.Fs.read_text("/game/mods/scripts/demo.luau")? == "if vise.input.just_pressed(0x69) then return end\r\n"
+        let _ = deploy("/studio",mut p.record,false)
+        assert !exists("/game/mods/scripts/demo.luau")
+    }
+}
+
+test "Special dependency versions preserve minimums and wildcard scope" {
+    assert version_rank("0.15.6-alpha","0.15.5") > 0 && version_rank("0.15.6-alpha","0.15.6") < 0
+    assert version_rank("build-2.1","2.0") > 0
+    let rules: Vec<Rule> = [Rule {source:"mods/Kerosene/*.txt",dest:"mods/Kerosene/"}]
+    let hits: Vec<bool> = [false]
+    assert mapped("mods/Kerosene/bin/sample.txt",rules,mut hits).is_empty()
+    assert mapped("mods/Kerosene/sample.cmd",rules,mut hits).is_empty()
+    assert mapped("mods/Kerosene/sample.txt",rules,mut hits) == "mods/Kerosene/sample.txt"
+}
+
+test "INI shortcuts preserve comments and unrelated settings" {
+    let p = Profile {}
+    let ini = "; ToggleKey=F2\r\nMenu_Key = F4 ; F4\r\nSize=42\r\n"
+    parse_controls(mut p,"mods/demo.ini",ini,"test")
+    assert p.bindings.len() == 1
+    assert remapped(ini,p.bindings[0],"F7") == "; ToggleKey=F2\r\nMenu_Key = F7 ; F4\r\nSize=42\r\n"
+}
+
+test "English catalog text is available without changing the release or French fallback" {
+    let row = card(std.json.Value.parse(r#"{"id":"demo","name":"Demo","summary":{"fr":"Exemple","en":"Example"},"how_to_use":{"en":"Start"},"description":{"fr":"Description originale","en":"Original description"}}"#)?)
+    assert row.summary == "Exemple" && row.summary_en == "Example"
+    assert row.details == "Description originale" && row.details_en == "Original description"
+    assert row.how == "Start" && row.how_en.is_empty()
+}

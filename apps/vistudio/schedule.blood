@@ -1,0 +1,13 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv fn load_schedule(mut s: State) needs { std.sys.Fs } {
+    let raw = read_small("${s.base}/Donnees/frequence.txt",32).split("|")
+    if raw.len() != 2 || !one_of(raw[0],"|0|15|60|360|1440|") { return }
+    s.schedule = std.num.parse_u64(raw[0]) ?? 0
+    s.autoqueue = raw[1] == "true"
+}
+
+priv fn save_schedule(s: State) needs { std.sys.Fs } {
+    std.sys.write_text("${s.base}/Donnees/frequence.txt","${s.schedule}|${s.autoqueue}") ?? return
+}

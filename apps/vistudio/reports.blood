@@ -1,0 +1,127 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv fn summary(s: State) -> str {
+    let p = s.profile
+    let text = "GTA6 Mod Studio Blood\nProfil : ${active_root(s)}\n${p.files.len()} fichiers · ${size_text(p.bytes)}\n"
+    text.push("Modules : ${p.plugins} · Scripts : ${p.scripts} · Réglages : ${p.config.len()}\n")
+    for a in p.warnings { text.push("Attention · $a\n") }
+    for f in p.files { text.push("${f.kind} · ${f.rel} · ${size_text(f.size)}\n") }
+    move text
+}
+
+priv fn check_copies(s: State) -> str needs { std.sys.Fs } {
+    let out = ""
+    let n: u64 = 0
+    for j in s.journals {
+        for i in 0..j.items.len() {
+            let e = j.items[i]
+            let hash = path_hash("${s.base}/Donnees/${j.stamp}/$i.bin")
+            if hash != e.digest { out.push("Copie altérée · ${e.rel}\n") }
+            if !inactive(j,e) && (!clean_target(j.root,e.rel,s.base) || path_hash("${j.root}/${e.rel}") != e.digest) {
+                out.push("Modifié ou absent · ${e.rel}\n")
+            }
+            n += 1
+        }
+    }
+    if out.is_empty() { out = "Aucun écart constaté sur les fichiers contrôlés." }
+    "$n fichiers contrôlés\n$out"
+}
+
+priv fn snapshot_entries(s: State) -> Vec<Entry> needs { std.sys.Fs } {
+    let root = active_root(s)
+    let entries: Vec<Entry> = []
+    for row in s.profile.files {
+        if !safe_parts(row.rel) || row.size > 134217728 || row.kind == "Journal" { continue }
+        let hash = path_hash("$root/${row.rel}")
+        entries.push(Entry { rel: row.rel.clone(), size: row.size, digest: move hash })
+    }
+    move entries
+}
+
+priv fn checkpoint(s: State, diff: bool) -> str needs { std.sys.Fs } {
+    let id = fingerprint(std.bytes.of_str(active_root(s)).view_of())
+    let path = "${s.base}/Donnees/$id.json"
+    let entries = snapshot_entries(s)
+    if !diff {
+        std.sys.write_text(path,std.json.encode(entries)) ?? return "Échec de l’enregistrement"
+        return "Point de référence enregistré · ${entries.len()} fichiers. Il contient les empreintes, sans le contenu."
+    }
+    let old = std.json.decode<Vec<Entry>>(read_small(path,8388608)) ?? return "Créer un point de référence avant la comparaison."
+    compare_entries(old,entries)
+}
+
+priv fn compare_entries(old: Vec<Entry>, entries: Vec<Entry>) -> str {
+    let report = ""
+    let hashes: Map<str,str> = Map.new()
+    let seen: Set<str> = Set.new()
+    for e in old { hashes.insert(e.rel.clone(),e.digest.clone()) }
+    for e in entries {
+        seen.insert(e.rel.clone())
+        if hashes.lookup(e.rel) is .Some(h) {
+            if h != e.digest || h.is_empty() { report.push("Modifié ou illisible · ${e.rel}\n") }
+        } else { report.push("Ajouté · ${e.rel}\n") }
+    }
+    for e in old { if !seen.contains(e.rel) { report.push("Retiré · ${e.rel}\n") } }
+    if report.is_empty() { return "Aucun écart sur les fichiers comparés." }
+    move report
+}
+
+priv fn performance(s: State) -> str needs { std.sys.Fs } {
+    let samples: Vec<u64> = []
+    let root = active_root(s)
+    for rel in s.profile.log {
+        let raw = read_small("$root/$rel", 8388608)
+        for line in raw.lines() {
+            let text = std.text.lower(line)
+            if !text.contains("fps") { continue }
+            let parts = text.replace(":", " ").replace("=", " ").replace("fps", " fps ").split(" ")
+            let prev: u64 = 0
+            let next = false
+            for part in parts {
+                if part.is_empty() { continue }
+                if part == "fps" {
+                    if prev > 0 && prev < 1000 { samples.push(prev); break }
+                    next = true
+                    continue
+                }
+                let nums = part.split(".")
+                prev = std.num.parse_u64(nums[0]) ?? 0
+                if next && prev > 0 && prev < 1000 { samples.push(prev); break }
+                next = false
+            }
+        }
+    }
+    if samples.is_empty() { return "Aucune mesure FPS explicite dans les journaux lisibles (8 Mio maximum par fichier)." }
+    samples.sort()
+    let sum: u64 = 0
+    for fps in samples { sum += fps }
+    let n = samples.len()
+    "$n mesures FPS\nMoyenne · ${sum / n} FPS\nMédiane · ${samples[n/2]} FPS\nMinimum · ${samples[0]} FPS\nMaximum · ${samples[n-1]} FPS"
+}
+
+priv fn panel(mut s: State, title: str, text: str) {
+    s.back = s.tab
+    s.tab = 23
+    s.label = title.clone()
+    s.text = text.clone()
+    s.offset = 0
+}
+
+priv fn list_export(s: State) -> str {
+    std.json.encode(s.prefs.queue)
+}
+
+priv fn read_selection(mut s: State, data: str) -> str {
+    let ids = std.json.decode<Vec<str>>(data) ?? return "Liste JSON invalide"
+    if ids.len() > 1000 { return "Liste trop longue" }
+    let n: u64 = 0
+    for id in ids {
+        if find_mod(s.catalog,id) < s.catalog.mods.len() && !s.prefs.queue.contains(id) {
+            s.prefs.queue.push(id.clone())
+            n += 1
+        }
+    }
+    go(mut s,3)
+    "$n références ajoutées à la file"
+}

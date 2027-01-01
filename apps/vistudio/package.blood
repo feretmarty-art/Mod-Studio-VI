@@ -1,0 +1,18 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+Package {
+    name: "vistudio"
+    version: "0.10.0"
+    entry: "vistudio.main"
+    windows: Windows {
+        icon: "studio.ico"
+        product: "GTA6 Mod Studio · Blood"
+        description: "Studio de mods hors ligne"
+    }
+    caps: [.Env, .Fs, .Process, .Stdio, .Clock, .Scheduler]
+    test_caps: [.Env, .Fs, .Process, .Stdio, .Clock, .Scheduler]
+    deps: [
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "zip", source: .Blood }
+    ]
+    ffi: Ffi { windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }
+}

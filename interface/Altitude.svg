@@ -1,0 +1,16 @@
+<!-- Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="panel" x2=".48" y2="1">
+      <stop stop-color="#33383e"/><stop offset=".52" stop-color="#161a20"/><stop offset="1" stop-color="#0b0d10"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".35" y2="1">
+      <stop stop-color="#737980"/><stop offset=".6" stop-color="#292d32"/><stop offset="1" stop-color="#404347"/>
+    </linearGradient>
+    <linearGradient id="gold" x1=".25" y1="0" x2=".7" y2="1">
+      <stop stop-color="#ffe477"/><stop offset=".45" stop-color="#ffd03d"/><stop offset="1" stop-color="#ffa416"/>
+    </linearGradient>
+  </defs>
+  <rect x="5" y="5" width="246" height="246" rx="60" fill="url(#panel)" stroke="url(#rim)" stroke-width="5"/>
+  <path fill="url(#gold)" d="M23 65H65L96 138L134 65H176L110 193H79ZM193 65H232L166 193H127Z"/>
+</svg>

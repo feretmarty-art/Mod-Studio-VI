@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/feretmarty-art/Mod-Studio-VI/releases/download/v0.10.0/Mod-Studio-VI-0.10.0-win-x64.zip"><strong>⬇ Télécharger pour Windows (24 Mo)</strong></a>
-  &nbsp; · &nbsp; <a href="GUIDE.md">Guide d’installation</a>
+  &nbsp; · &nbsp; <a href="GUIDE.md">Guide d’installation</a> &nbsp; · &nbsp; <a href="BUILD.md">Code source</a>
   &nbsp; · &nbsp; <a href="https://github.com/feretmarty-art/Mod-Studio-VI/releases">Toutes les versions</a>
   &nbsp; · &nbsp; <a href="https://ko-fi.com/aktarus27">Soutenir Aktarus</a>
 </p>
@@ -83,7 +83,7 @@ Dans **VISE & ViceHook**, compare les versions installées aux publications offi
 <details>
 <summary><strong>Quel fichier télécharger sur GitHub ?</strong></summary>
 
-Choisis <code>Mod-Studio-VI-0.10.0-win-x64.zip</code> dans les fichiers de la version. Les archives « Source code » générées automatiquement par GitHub contiennent la documentation publique. Le fichier <code>.sha256</code> permet de comparer l’empreinte du ZIP avec le résultat de cette commande PowerShell, exécutée dans le dossier du téléchargement.
+Choisis <code>Mod-Studio-VI-0.10.0-win-x64.zip</code> dans les fichiers de la version. Les archives « Source code » de la publication initiale v0.10.0 contiennent la documentation de l’époque. Les <a href="BUILD.md">sources compilables</a> sont désormais sur la branche principale. Le fichier <code>.sha256</code> permet de comparer l’empreinte du ZIP avec le résultat de cette commande PowerShell, exécutée dans le dossier du téléchargement.
 
 ```powershell
 Get-FileHash .\Mod-Studio-VI-0.10.0-win-x64.zip -Algorithm SHA256
@@ -105,6 +105,14 @@ Quitte l’application, conserve une copie du dossier et suis le <a href="GUIDE.
 
 </details>
 
+## Code source et licence
+
+Le [moteur Blood](apps/vistudio/) et [l’interface Windows et React](interface/) sont publiés sous **GNU GPL version 3 uniquement**, avec les [clauses complémentaires de la section 7](ADDITIONAL-TERMS.md). Tu peux étudier, modifier et redistribuer le logiciel dans le respect de la licence. Conserve l’attribution à Aktarus, indique les changements et leur date et distingue les versions modifiées de la version officielle. Si tu distribues des exécutables, respecte les obligations de mise à disposition des sources correspondantes.
+
+[Télécharger les sources actuelles](https://github.com/feretmarty-art/Mod-Studio-VI/archive/refs/heads/main.zip) · [Compiler sous Windows](BUILD.md) · [Résumé en français](LICENCE-FR.md) · [GPLv3](LICENSE) · [Composants tiers](THIRD-PARTY.md)
+
+L’étiquette historique v0.10.0 précède l’ouverture du code. Pour obtenir les sources de la base 0.10.0 avec les scripts de compilation autonomes, utilise la branche principale.
+
 ## Suivre le développement
 
 - [Versions et notes de publication](https://github.com/feretmarty-art/Mod-Studio-VI/releases) · Sur GitHub, **Watch → Custom → Releases** permet de suivre les nouvelles versions.
@@ -113,4 +121,4 @@ Quitte l’application, conserve une copie du dossier et suis le <a href="GUIDE.
 
 ---
 
-**Mod Studio VI** est un projet indépendant d’Aktarus, sans affiliation avec Rockstar Games ou Take-Two Interactive. Utilisation prévue en mode histoire hors ligne. Les marques et contenus appartiennent à leurs titulaires respectifs. Les licences des composants tiers accompagnent la distribution. Ce dépôt public héberge la documentation et les versions Windows. Le code source de l’application reste privé.
+**Mod Studio VI** est un projet indépendant d’Aktarus, sans affiliation avec Rockstar Games ou Take-Two Interactive. Utilisation prévue en mode histoire hors ligne. Les marques et contenus appartiennent à leurs titulaires respectifs. Les licences des composants tiers accompagnent la distribution. Le dépôt officiel est maintenu par Aktarus.

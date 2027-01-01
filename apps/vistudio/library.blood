@@ -1,0 +1,94 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv fn library_guard(root: str, paths: Vec<str>, enable: bool) -> str needs { std.sys.Fs } {
+    let phone = false
+    let snap = false
+    for rel in paths {
+        let k = std.text.lower(rel)
+        if k == "mods/phone-kit.asi" { phone = true }
+        if k == "mods/snapvice.asi" || k == "mods/scripts/snapvice.luau" { snap = true }
+    }
+    if !enable && phone && !snap && (exists("$root/mods/SnapVice.asi") || exists("$root/mods/scripts/snapvice.luau")) {
+        return "Désactiver SnapVice avant Phone Kit"
+    }
+    if enable && snap && ((!phone && !exists("$root/mods/phone-kit.asi")) || !exists("$root/mods/PhoneKit/phone-kit-host.exe")) {
+        return "SnapVice nécessite Phone Kit et son hôte"
+    }
+    ""
+}
+
+priv fn inspect_selection(base: str, j: Journal, paths: Vec<str>, save: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let selected: Set<str> = Set.new()
+    for rel in paths { selected.insert(rel.clone()) }
+    let z = zip.Archive.new()
+    let total: u64 = 0
+    let count: u64 = 0
+    let issues = ""
+    for i in 0..j.items.len() {
+        let e = j.items[i]
+        if !selected.contains(e.rel) { continue }
+        if !clean_target(j.root,e.rel,base) { return "Chemin non admissible · ${e.rel}" }
+        let copy = "$base/Donnees/${j.stamp}/$i.bin"
+        let path = if inactive(j,e) { copy.clone() } else { "${j.root}/${e.rel}" }
+        count += 1
+        if !save {
+            if !j.stamp.is_empty() && path_hash(copy) != e.digest { issues.push("Copie altérée · ${e.rel}\n") }
+            if !inactive(j,e) {
+                let hash = path_hash(path)
+                if hash.is_empty() { issues.push("Absent ou illisible · ${e.rel}\n") }
+                else if hash != e.digest { issues.push("Modifié · ${e.rel}\n") }
+            }
+            continue
+        }
+        let b = std.sys.Fs.read_regular_bounded_nofollow(path,134217728) ?? return "Fichier illisible · ${e.rel}"
+        total += b.len()
+        if total > 524288000 { return "Sauvegarde supérieure à 500 Mio" }
+        if inactive(j,e) && fingerprint(b.view_of()) != e.digest { return "Copie altérée · ${e.rel}" }
+        let key = if e.rel.starts_with("native/native/") { e.rel[14..].clone() } else { e.rel.clone() }
+        z.put(key,b.view_of(),.Stored) ?? return "Échec de l’archive · $key"
+    }
+    if count == 0 || count != paths.len() { return "Sélection périmée · réanalyser le profil" }
+    if !save {
+        if issues.is_empty() { issues = if j.stamp.is_empty() { "Fichiers lisibles. Aucun original enregistré pour comparaison." } else { "Empreintes conformes aux copies du Studio." } }
+        return "$count fichier(s) contrôlé(s)\n$issues"
+    }
+    let name = "Mod-${std.time.wall_ns()}.zip"
+    let bytes = z.to_bytes()
+    if !write_new("$base/Exports/$name",bytes.view_of()) { return "Écriture du ZIP impossible" }
+    "Sauvegarde créée · $count fichier(s) · Exports/$name"
+}
+
+priv fn library_action(s: State, req: std.json.Value) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let root = active_root(s)
+    let action = field(req,"value")
+    let paths = strings(req,"paths")
+    let stamp = field(req,"stamp")
+    if root != field(req,"root") || paths.is_empty() || paths.len() > 3500 { return "Profil ou sélection à actualiser" }
+    if !one_of(action,"|verify|backup|enable|disable|retire|repair|") { return "Action non reconnue" }
+    let inspect_only = action == "verify" || action == "backup"
+    let enable = action == "enable" || action == "repair"
+    if !inspect_only {
+        if s.private_mode || !stopped() { return "Quitter la session privée et fermer le jeu et le lanceur avant cette opération" }
+        let guard = library_guard(root,paths,enable)
+        if !guard.is_empty() { return guard.clone() }
+    }
+    if stamp.is_empty() {
+        if enable { return "Aucune copie disponible" }
+        let plan = adopt_plan(s,paths,field(req,"title"))
+        if !plan.errors.is_empty() { return plan.errors[0].clone() }
+        if inspect_only { return inspect_selection(s.base,plan.record,paths,action == "backup") }
+        plan.armed = true
+        let msg = commit(s.base,mut plan)
+        if plan.record.state != "actif" { return msg.clone() }
+        return deploy(s.base,mut plan.record,false,paths,action == "retire")
+    }
+    let records = journal_list(s.base,root)
+    for j in mut records {
+        if j.stamp != stamp { continue }
+        if inspect_only { return inspect_selection(s.base,j,paths,action == "backup") }
+        if !one_of(j.state,"|actif|partiel|désactivé|retiré|") { return "Journal incomplet · vérifier les copies" }
+        return deploy(s.base,mut j,enable,paths,action == "retire",action == "repair")
+    }
+    "Journal introuvable · actualiser le profil"
+}

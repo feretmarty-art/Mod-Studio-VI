@@ -1,0 +1,127 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+// Read the export names from a PE32+ archive entry without executing it.
+priv fn pe_span(b: [u8], pe: u64, addr: u64, size: u64) -> u64 {
+    let count = std.bytes.load_u16_le(b,pe+6).to_u64()
+    let start = pe+24+std.bytes.load_u16_le(b,pe+20).to_u64()
+    if count > 96 || start+40*count > b.len || addr == 0 { return 0 }
+    for i in 0..count {
+        let row = start+40*i
+        let va = std.bytes.load_u32_le(b,row+12).to_u64()
+        let n = std.bytes.load_u32_le(b,row+16).to_u64()
+        let raw = std.bytes.load_u32_le(b,row+20).to_u64()
+        if addr < va || addr+size > va+n || raw+n > b.len { continue }
+        return raw+addr-va
+    }
+    0
+}
+
+priv fn export_is(b: [u8], off: u64, name: str) -> bool {
+    if off == 0 || off+name.len() >= b.len || b[off+name.len()] != 0 { return false }
+    for i in 0..name.len() { if b[off+i] != name.byte(i) { return false } }
+    true
+}
+
+priv fn module_host(b: [u8]) -> str {
+    if !module_x64(b) { return "" }
+    let pe = std.bytes.load_u32_le(b,60).to_u64()
+    if pe+144 > b.len || std.bytes.load_u16_le(b,pe+20) < 120 { return "" }
+    let table = pe_span(b,pe,std.bytes.load_u32_le(b,pe+136).to_u64(),40)
+    if table == 0 { return "" }
+    let n = std.bytes.load_u32_le(b,table+24).to_u64()
+    if n > 4096 { return "" }
+    let names = pe_span(b,pe,std.bytes.load_u32_le(b,table+32).to_u64(),4*n)
+    if names == 0 { return "" }
+    let vise = false
+    let hook = false
+    for i in 0..n {
+        let off = pe_span(b,pe,std.bytes.load_u32_le(b,names+i*4).to_u64(),1)
+        if export_is(b,off,"vise_plugin_init") { vise = true }
+        if export_is(b,off,"ViceHookOnLoad") { hook = true }
+    }
+    if vise && hook { return "mixed" }
+    if vise { return "vise" }
+    if hook { return "vicehook" }
+    ""
+}
+
+priv fn compat_asi(name: str) -> bool {
+    one_of(name,"|mandy-love.asi|phone-kit.asi|snapplus-gallery.asi|snapplus-homesales.asi|")
+}
+
+priv fn physical_path(rel: str) -> bool {
+    if !rel.starts_with("native/native/") { return legal(rel) }
+    let local = rel[14..]
+    if local.starts_with("mods/") && !local.starts_with("mods/stream/") && !local.starts_with("mods/textures/") { return false }
+    safe_parts(rel) && legal(local)
+}
+
+priv fn hybrid_route(logical: str, loose: bool, hint: str, target: str, host: str) -> str {
+    let key = std.text.lower(logical)
+    let file = std.text.lower(leaf(logical))
+    if key.starts_with("scripts/phone_kit/") || key == "scripts/phone_kit_runtime.luau" { return logical.clone() }
+    if key.ends_with(".asi") {
+        if host == "mixed" { return "" }
+        if compat_asi(file) { return "mods/${leaf(logical)}" }
+        if host == "vise" || (host.is_empty() && (key.starts_with("plugins/") || hint == "vise")) {
+            if host == "vise" && hint == "vicehook" && !key.starts_with("plugins/") { return "" }
+            return "native/native/plugins/${leaf(logical)}"
+        }
+        if host == "vicehook" && (hint == "vise" || key.starts_with("plugins/")) { return "" }
+        if host.is_empty() && hint != "vicehook" && target != "mods" && loose { return "" }
+        if !key.starts_with("mods/") || key.split("/").len() != 2 { return "" }
+        return logical.clone()
+    }
+    if key.ends_with(".luau") && loose && hint != "vicehook" && target == "auto" && key.starts_with("mods/scripts/") {
+        return "native/native/scripts/${leaf(logical)}"
+    }
+    if key.ends_with(".js") && key.starts_with("mods/scripts/") { return "mods/js/${logical[13..]}" }
+    if key.ends_with(".lua") && (key.starts_with("mods/scripts/") || key.starts_with("scripts/")) {
+        let tail = if key.starts_with("mods/") { logical[13..].clone() } else { logical[8..].clone() }
+        if !tail.contains("/") { return "mods/scripts/${tail[0..tail.len()-4]}/main.lua" }
+    }
+    if key.starts_with("mods/") {
+        if hint == "vise" && (key.starts_with("mods/stream/") || key.starts_with("mods/textures/")) { return "native/native/$logical" }
+        return logical.clone()
+    }
+    if key.starts_with("scripts/") && (hint == "vicehook" || key.ends_with(".lua") || key.ends_with(".js")) {
+        if key.ends_with(".js") { return "mods/js/${logical[8..]}" }
+        return "mods/$logical"
+    }
+    if key.starts_with("plugins/") || key.starts_with("scripts/") || key.starts_with("packages/") { return "native/native/$logical" }
+    ""
+}
+
+priv fn hybrid_conflict(root: str, rel: str, items: Vec<Entry>) -> bool needs { std.sys.Fs } {
+    let key = std.text.lower(rel)
+    let name = leaf(key)
+    let other = ""
+    if key.ends_with(".asi") {
+        other = if key.starts_with("mods/") { "native/native/plugins/$name" } else { "mods/$name" }
+    } else if key.ends_with(".luau") && key.starts_with("native/native/scripts/") {
+        other = "mods/${key[14..]}"
+    } else if key.ends_with(".luau") && key.starts_with("mods/scripts/") {
+        other = "native/native/${key[5..]}"
+    } else { return false }
+    if exists("$root/$other") { return true }
+    for item in items { if std.text.lower(item.rel) == other { return true } }
+    false
+}
+
+priv fn catalog_host(m: Mod) -> str {
+    if m.deps.contains("vicehook") && m.deps.contains("vise") { return "both" }
+    if m.deps.contains("vicehook") || m.deps.contains("viceluau") || m.deps.contains("vicelua") || m.deps.contains("vicejs") { return "vicehook" }
+    if m.deps.contains("vise") { return "vise" }
+    ""
+}
+
+priv fn engine_minimum(mut plan: Plan, h: Hybrid, m: Mod) {
+    if !h.ready { return }
+    for req in m.requirements {
+        let parts = req.split(" ≥ ")
+        if parts.len() != 2 { continue }
+        let v = if parts[0] == "vise" { h.vise } else if parts[0] == "vicehook" { h.hook } else { "" }
+        if !v.is_empty() && version_rank(v,parts[1]) < 0 { plan.errors.push("Version insuffisante · $req · installé $v") }
+    }
+}

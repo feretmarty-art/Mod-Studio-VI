@@ -1,0 +1,160 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv fn picture_url(url: str) -> bool {
+    if url.len() > 2048 || url.contains("\\") { return false }
+    for origin in ["https://raw.githubusercontent.com/","https://git.gtahub.st/","https://img.gta6-mods.fr/",
+        "https://gta6-mods.fr/wp-content/","https://vise.website/media/","https://opengraph.githubassets.com/","https://user-images.githubusercontent.com/"] {
+        if url.starts_with(origin) { return true }
+    }
+    false
+}
+
+priv const PROVIDERS: [str;4] = ["Portwatch","GitHub","GTA6-Mods.fr","VISE Hub"]
+
+priv fn count_source(s: State, name: str) -> u64 {
+    let count: u64 = 0
+    for m in s.catalog.mods { if m.source == name { count += 1 } }
+    count
+}
+
+priv fn save_index(s: State, k: u64) -> u64 needs { std.sys.Fs } {
+    let rows: Vec<Mod> = []
+    for m in s.catalog.mods { if m.source == PROVIDERS[k] { rows.push(m.clone()) } }
+    if rows.is_empty() { return 0 }
+    let path = "${s.base}/Donnees/source-$k.json"
+    let bytes = std.bytes.of_str(std.json.encode(rows))
+    if bytes.len() > 25165824 { return 0 }
+    std.sys.Fs.write_atomic(path,bytes.view_of()) ?? return 0
+    rows.len()
+}
+
+priv fn load_index(mut s: State) needs { std.sys.Fs } {
+    for k in 0..4u64 {
+        let text = read_small("${s.base}/Donnees/source-$k.json",25165824)
+        if text.is_empty() { continue }
+        let rows = std.json.decode<Vec<Mod>>(text) ?? continue
+        for m in move rows {
+            if m.source != PROVIDERS[k] || !m.page.starts_with("https://") || !m.id.contains(":") { continue }
+            m.direct = false
+            m.hash = ""
+            s.catalog.mods.push(move m)
+        }
+    }
+    attach_feeds(mut s)
+}
+
+@derive(std.Json)
+priv struct Arrival {
+    id: str
+    at: str
+}
+
+@derive(std.Json)
+priv struct SyncStats {
+    arrivals: Vec<Arrival> = []
+    date: str = ""
+    recent: str = ""
+    added: Vec<str> = []
+    changed: Vec<str> = []
+    latest: Vec<str> = []
+    incomplete: Vec<str> = []
+}
+
+// A failed page must neither erase the old tail nor discard newly fetched records.
+priv fn complete_partial(mut catalog: Catalog, old: Vec<Mod>, source: str) {
+    let seen: Set<str> = Set.new()
+    for m in catalog.mods { seen.insert(m.id.clone()) }
+    for row in old {
+        if row.source != source || seen.contains(row.id) { continue }
+        seen.insert(row.id.clone())
+        catalog.mods.push(row.clone())
+    }
+}
+
+// Import the last known batch once. Older records have no trustworthy local date.
+priv fn seed_arrivals(mut stats: SyncStats) {
+    if !stats.arrivals.is_empty() || stats.recent.is_empty() { return }
+    for id in stats.latest { stats.arrivals.push(Arrival { id: id.clone(), at: stats.recent.clone() }) }
+}
+
+priv fn sync_delta(old: Catalog, current: Catalog, mut stats: SyncStats, when: str) {
+    seed_arrivals(mut stats)
+    let present: Set<str> = Set.new()
+    for row in current.mods { present.insert(row.id.clone()) }
+    let kept: Vec<Arrival> = []
+    for row in stats.arrivals { if present.contains(row.id) { kept.push(row.clone()) } }
+    stats.arrivals = move kept
+    stats.date = when.clone()
+    stats.added.clear()
+    stats.changed.clear()
+    for m in current.mods {
+        let k = find_mod(old,m.id)
+        if k >= old.mods.len() {
+            stats.added.push(m.id.clone())
+            stats.arrivals.push(Arrival { id: m.id.clone(), at: when.clone() })
+            continue
+        }
+        let prev = old.mods[k]
+        if m.release != prev.release || m.hash != prev.hash || m.title != prev.title || m.date != prev.date {
+            stats.changed.push(m.id.clone())
+        }
+    }
+    if !stats.added.is_empty() {
+        stats.latest = stats.added.clone()
+        stats.recent = when.clone()
+    }
+}
+
+priv fn sync_catalog(mut s: State) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let msg = sync_store(mut s)
+    let old = std.mem.take(mut s.catalog.mods)
+    s.catalog = load_store(s.base)
+    load_index(mut s)
+    highlights(mut s)
+    let when = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
+    s.today = day(when)
+    sync_delta(Catalog { mods: move old },s.catalog,mut s.sync,when)
+    s.sync.incomplete.clear()
+    let report = read_small("${s.base}/Donnees/indexation.txt",8192)
+    for src in PROVIDERS {
+        if !report.contains("$src · OK ·") { s.sync.incomplete.push(src.clone()) }
+    }
+    for feed in s.feeds { if feed.enabled && !feed.error.is_empty() { s.sync.incomplete.push(feed.name.clone()) } }
+    if !msg.starts_with("Registre vérifié") { s.sync.incomplete.push("aVIary") }
+    let bytes = std.bytes.of_str(std.json.encode(s.sync))
+    std.sys.Fs.write_atomic("${s.base}/Donnees/sync.json",bytes.view_of()) ?? return "Catalogue chargé · bilan non enregistré"
+    let state = if s.sync.incomplete.is_empty() { "Synchronisation terminée" } else { "Synchronisation partielle" }
+    "$state · ${s.sync.added.len()} ajouts · ${s.sync.changed.len()} modifications"
+}
+
+priv fn index_all(base: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let s = State { curl: win_tool("curl"), base: base.clone() }
+    let report = ""
+    let failed = false
+    for k in 0..4u64 {
+        let pages = match k { 0 => 1u64, 1 => 50u64, 2 => 160u64, _ => 30u64 }
+        let done: u64 = 0
+        let complete = false
+        let source = PROVIDERS[k]
+        for _ in 0..pages {
+            s.page_ok = false
+            s.last_page = false
+            let _ = if k < 2 { extra_store(mut s,k==1) } else { discover(mut s,k==3) }
+            if !s.page_ok { break }
+            done += 1
+            if s.last_page { complete = true; break }
+        }
+        let previous = std.json.decode<Vec<Mod>>(read_small("$base/Donnees/source-$k.json",25165824)) ?? Vec.new<Mod>()
+        let n = count_source(s,source)
+        if n == 0 { complete = false }
+        if !complete { complete_partial(mut s.catalog,previous,source) }
+        if n > 0 { n = save_index(s,k) }
+        if n == 0 { complete = false; n = previous.len() }
+        if !complete { failed = true }
+        let status = if complete { "OK" } else { "partiel" }
+        report.push("$source · $status · $n références · $done pages\n")
+        std.sys.write_text("$base/Donnees/indexation.txt",report) ?? return 4u8
+    }
+    if failed { 2u8 } else { 0u8 }
+}

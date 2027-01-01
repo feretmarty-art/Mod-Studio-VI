@@ -1,0 +1,73 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+/// Same byte-specific manual distribution as the Windows Studio.
+priv const VAUSITO: str = "abaa21bd57095fc07712c387928fa40a5cd4007fa910bc7fa0c646220b72edaa"
+priv const RECIPES: str = "mods/addon-packs/recipes/"
+
+priv fn vise_resource(path: str) -> str {
+    let i = path.find("/") ?? return ""
+    let rel = path[i+1..]
+    let lower = std.text.lower(rel)
+    if rel.starts_with("plugins/") || rel.starts_with("scripts/") { return rel.clone() }
+    let parts = lower.split("/")
+    if parts.len() != 4 { return "" }
+    if lower.starts_with("mods/stream/addon/") && (lower.ends_with(".zdr") || lower.ends_with(".ztyp")) { return rel.clone() }
+    if lower.starts_with("mods/textures/") && lower.ends_with(".dgtex") { return rel.clone() }
+    ""
+}
+
+priv fn recipe_size(b: [u8]) -> u64 {
+    if b.len <= 8 || std.bytes.load_u32_le(b,0) != 0x31524956u32 { return 0 }
+    let size = std.bytes.load_u32_le(b,4).to_u64()
+    if size == 0 || size > 33554432 { return 0 }
+    let raw = std.compress.deflate.inflate_zlib(b[8..],std.compress.deflate.Options { max_out: size }) ?? return 0
+    if raw.len() == size { size } else { 0 }
+}
+
+priv fn interiors(mut p: Plan, first: u64) {
+    let base = false
+    let index = false
+    let recipes: u64 = 0
+    let files: Set<str> = Set.new()
+    let declared: Set<str> = Set.new()
+    for i in first..p.record.items.len() {
+        let path = p.record.items[i].rel
+        if path == "mods/addon-packs.asi" { base = true }
+        if !path.starts_with(RECIPES) { continue }
+        let name = leaf(path)
+        if name.ends_with(".pack") {
+            if index || p.payloads[i].len() > 262144 { p.errors.push("Index VI Interiors multiple ou trop grand"); return }
+            index = true
+            let text = p.payloads[i].to_str() ?? { p.errors.push("Index VI Interiors illisible"); return }
+            for raw in text.lines() {
+                let line = raw.trim()
+                if line.is_empty() { continue }
+                if declared.contains(line) || !safe_parts(line) { p.errors.push("Index VI Interiors incorrect"); return }
+                declared.insert(line.clone())
+            }
+        } else {
+            if path != "$RECIPES$name" || (!name.starts_with("int_") && !name.starts_with("vi_map.")) ||
+                !(name.ends_with(".recipe") || name.ends_with(".people.json")) {
+                p.errors.push("Fichier VI Interiors inattendu · $name")
+            }
+            if name.ends_with(".recipe") { recipes += 1 }
+            files.insert(name.clone())
+        }
+    }
+    if files.is_empty() && !index && !base { return }
+    if recipes == 0 || base == index { p.errors.push("VI Interiors · module ou index et recettes requis par archive"); return }
+    if index && declared.len() != files.len() { p.errors.push("VI Interiors · taille de l’index incohérente") }
+    for i in first..p.record.items.len() {
+        let path = p.record.items[i].rel
+        if !path.starts_with(RECIPES) || path.ends_with(".pack") { continue }
+        let name = leaf(path)
+        if index && !declared.contains(name) { p.errors.push("Absent de l’index · $name") }
+        if name.ends_with(".people.json") && !files.contains(name.replace(".people.json",".recipe")) {
+            p.errors.push("Recette manquante · $name")
+        }
+    }
+    p.notes.push("VI Interiors · $recipes recettes · ViceHook ≥ 0.19.0")
+    if index { p.notes.push("Vérifier la présence de VI Interiors ≥ 0.7.1-win.17") }
+    else { p.notes.push("Après la préparation en jeu, quitter puis relancer la partie.") }
+}

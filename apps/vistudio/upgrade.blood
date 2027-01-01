@@ -1,0 +1,152 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+// Only migrate known files between verified distributions. Keep profile settings
+// and the user's selection of optional plugins. Never run the bundled installer.
+priv const UPGRADES: str = r#"1.2.5 plugins/vise_table_merge.dll - 3a0a596f62236e8f01581c2586a01a97343a25691326b7f16671b4b9cbf66a95
+1.2.5 plugins/vise-luau.asi ef5f02fe979e9c710a0e7053baea1f783dfbf9b8a508637ea6a77ac6a59354c3 5d3e3cb18b88fb4d7bbb75d447ca22a314bb933cc0ca8c53007f987694883819
+1.2.5 plugins/vise-menu.asi 86f99490b0fba2d9e6a101ab8466478aa1923494486e96dd6968b8d673ce7109 4fe70145be04bf7e168bef177c11f8f3b740e20cc07a0d8a05d31ff2a030c4d3
+1.2.5 plugins/vise-mnk.asi d15c9a01dfe212b16e0e11cc2f842b8c5348dc85a4128fdf856c3943bd8543c9 baa7dcf2cd4947a9cabe452b9b45b83b97803d706843c432a9cc241fb9e08739
+1.2.5 plugins/vise-textures.asi a9ae49e05d2fb6021badfab1dd6d779444023d4b58d41bb3caa7931f04ce5f08 0f08a1d7d3f9232e6ba72b50dd6ed32c2fe2f291e48d218ad0f6303bab492ccb
+1.2.5 plugins/vise-vfs.asi d143925cc244fe4201f402201348c50ff61c713034af8b404c506adb28b62a9f 00a67c32aab0cae8bc1caacebabd0565ac631541ddb6e9e29c2f34935af05218
+1.2.5 profiles/1.0.2.1.json 4f13109f83f8010214a173d26952297ba84e72fde2ea01d2e1ecb859873f2be4 4f13109f83f8010214a173d26952297ba84e72fde2ea01d2e1ecb859873f2be4
+1.2.5 profiles/natives.1.0.2.1.json 2ae5631f14f1c71ba3309ec6371226841128af288c10c6068c3819b2e24e15fd 2ae5631f14f1c71ba3309ec6371226841128af288c10c6068c3819b2e24e15fd
+1.2.5 scripts/lib/ui_kit_draw.luau bb506ed0a55a0b556bd6d1b205ed040447b9a2dff131a8446b27f63a504b031a ad900192d7fa6bacdc52c2012935cd16e7d11413906364524637a2346fe6fc61
+1.2.5 vise_core.dll a6651556d28a47e885c646d39a0126f80bf26df468030cbd034b14ec56a455a9 ebc290b36971d0106639911d39044f9e478ddee5d05d3ff5a424353c084dd845
+1.2.5 vise-bundle.json 0e29491dde216de04f5fa871e2a29c51f6054fa0bdcc54bcb7c7abee3e29df81 ce557d6412e35e7319cedbcdf573c692963ce594b85261448f5cc793e83cbcf8
+1.2.5 xinput1_4.dll f8a26120ae1c9b181015f38b3100db9c3caef97576c24a3360761a4e44a3a9e6 83f88bfba2a5a8a9a5f71bb4eebf9aa2db2345142df0f3313a7e064a40bf8741
+0.39.0 ViceHook.dll 6a316d709d0207e884f69c271c27beea58dcdbaa067037e064df015cda14ca65 62aefe6398d4cea8d434c9cf444b223e2a0092863db89e4b0afe928199e09233
+0.39.0 ViceJS.asi 3449afa1655811505426cbdf20484563ed674b2160da0490f03e1cd9dc2ab387 201f2bff14def2da5120324beb8892f5e4d04e5348a167a4a61ece66eff46880
+0.39.0 ViceLua.asi 0d41c4d0455938cc3fe4a87b0b9e23320569f38ef988576b3588a8f9f40f6d69 bed69f43db3b8f58a8e196ea65489e301b3b91b57e2ff29c88754ef4afe3d3cc
+0.39.0 ViceLuau.asi 26daa25d95a66fa98266901f6ebb8405d3f70b30f266c6176bf24cf7c8d44e5f 34571e6eb08e3ac32427cde57ebb20a31b7f0815d6e559c0ec0c7e4e867bd9df
+0.39.0 ViceMenu.asi 62788c54cdac605c74b19efd140937affeeee6bcdd93d3f9a803bf4885212210 bd4476bb1a91f14e6bb72993980b7f6128dcb72dc786efd39ba654c69a76c74e
+0.39.0 ViceModSdk.asi 835913c8842c6b4a6f78943a345f104602d7ae57ff98aa3e061f19e7070b53f4 a0b0e058de6eeffb45846905aaf07481830c24ea09a91da95b9aaaf0ef9397af"#
+
+priv fn upgrade_target(ix: u64) -> str {
+    if ix == 0 { "1.2.5" } else { "0.39.0" }
+}
+
+priv fn upgrade_allowed(h: Hybrid, ix: u64, version: str) -> bool {
+    if !h.ready || ix > 1 || version != upgrade_target(ix) { return false }
+    if ix == 0 { h.vise == "1.2.2" } else { h.hook == "0.38.1" }
+}
+
+priv struct Change {
+    rel: str
+    old: str
+    next: str
+    bytes: Vec<u8>
+}
+
+priv fn upgrade_plan(root: str, ix: u64, archive: zip.Archive, mut changes: Vec<Change>) -> str needs { std.sys.Fs } {
+    let target = upgrade_target(ix)
+    let prefix = if ix == 0 { "VISE-Runner-Bundle-$target-windows-x64/" } else { "bin/" }
+    let folder = if ix == 0 { "native/native/" } else { "mods/" }
+    for row in UPGRADES.lines() {
+        let parts = row.split(" ")
+        if parts.len() != 4 || parts[0] != target { continue }
+        let name = parts[1]
+        let rel = "$folder$name"
+        let path = "$root/$rel"
+        if !clean_parents(root,rel) { return "Chemin non sûr · $rel" }
+        let present = std.sys.Fs.exists(path) ?? return "Fichier inaccessible · $rel"
+        if !present && (name.ends_with(".asi") || name.ends_with(".luau")) { continue }
+        let old = if present { path_hash(path) } else { "-" }
+        if old == parts[3] { continue }
+        if old != parts[2] { return "Fichier local absent ou modifié · $rel · aucune modification" }
+        if exists("$path.disabled") { return "Composant désactivé · $rel" }
+        let data = archive.bytes("$prefix$name",LIMITS) ?? return "Archive incomplète · $name"
+        if fingerprint(data.view_of()) != parts[3] { return "Composant non reconnu · $name" }
+        changes.push(Change { rel: rel.clone(), old: move old, next: parts[3].clone(), bytes: move data })
+    }
+    if changes.is_empty() { return "Aucune mise à jour applicable" }
+    ""
+}
+
+priv fn unchanged(root: str, e: Change) -> bool needs { std.sys.Fs } {
+    if !clean_parents(root,e.rel) { return false }
+    let path = "$root/${e.rel}"
+    if e.old == "-" { return !(std.sys.Fs.exists(path) ?? true) }
+    path_hash(path) == e.old
+}
+
+priv fn restore_engine(root: str, backup: str, items: Vec<Change>, count: u64) -> bool needs { std.sys.Fs } {
+    let complete = true
+    for i in 0..count {
+        let e = items[count-1-i]
+        let dest = "$root/${e.rel}"
+        if unchanged(root,e) { continue }
+        if !clean_parents(root,e.rel) || path_hash(dest) != e.next { complete = false; continue }
+        if e.old == "-" {
+            std.sys.Fs.remove(dest) ?? { complete = false; continue }
+        } else {
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow("$backup/${e.rel}",134217728) ?? { complete = false; continue }
+            if fingerprint(bytes.view_of()) != e.old { complete = false; continue }
+            std.sys.Fs.write_atomic(dest,bytes.view_of()) ?? { complete = false; continue }
+        }
+        if !unchanged(root,e) { complete = false }
+    }
+    complete
+}
+
+priv fn backup_engine(root: str, backup: str, items: Vec<Change>) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.create_dir_mode(backup,448) ?? return false
+    let journal = "Profil · $root\n"
+    for e in items {
+        if !unchanged(root,e) { return false }
+        journal.push("${e.rel}  ${e.old}  ${e.next}\n")
+        if e.old == "-" { continue }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/${e.rel}",134217728) ?? return false
+        let dest = "$backup/${e.rel}"
+        let folder = std.path.parent_in(.Windows,dest) ?? return false
+        std.sys.Fs.make_dir_all(folder) ?? return false
+        if !write_new(dest,bytes.view_of()) || path_hash(dest) != e.old { return false }
+    }
+    std.sys.write_text("$backup/inventaire.txt",journal) ?? return false
+    true
+}
+
+priv fn apply_engine(root: str, backup: str, ix: u64, items: Vec<Change>) -> str needs { std.sys.Fs } {
+    let done: u64 = 0
+    for e in items {
+        if !unchanged(root,e) || fingerprint(e.bytes.view_of()) != e.next { break }
+        let path = "$root/${e.rel}"
+        std.sys.Fs.write_atomic(path,e.bytes.view_of()) ?? break
+        done += 1
+        if path_hash(path) != e.next { break }
+    }
+    let h = hybrid_state(root)
+    let version = if ix == 0 { h.vise } else { h.hook }
+    let valid = done == items.len() && h.ready && version == upgrade_target(ix)
+    if valid {
+        for e in items { if path_hash("$root/${e.rel}") != e.next { valid = false; break } }
+    }
+    if valid { return "${ENGINES[ix]} $version installé · sauvegarde dans $backup" }
+    if restore_engine(root,backup,items,done) { return "Échec du contrôle · version précédente restaurée" }
+    "Restauration incomplète · ne pas lancer le jeu · sauvegarde dans $backup"
+}
+
+priv fn update_engine(s: State, ix: u64, version: str, expected_root: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let root = active_root(s)
+    if root != expected_root || ix > 1 || s.private_mode { return "Vérifier le profil actif et quitter la session privée" }
+    if !upgrade_allowed(hybrid_state(root),ix,version) { return "Profil ou version non pris en charge · vérifier les versions" }
+    if !stopped() { return "Fermer le jeu et le lanceur avant la mise à jour" }
+    let release = release_info(s.curl,ix)
+    if release.items.is_empty() || release.version != version { return "Publication indisponible ou modifiée · vérifier les mises à jour" }
+    let a = release.items[0]
+    if !publisher_proof(s.curl,ix,release,a) { return "Manifeste de l’éditeur non vérifié" }
+    let path = engine_file(s.base,a)
+    let data = if exists(path) && path_hash(path) == a.digest {
+        let b = std.sys.Fs.read_regular_bounded_nofollow(path,134217728) ?? return "Archive locale illisible"
+        b.into_vec()
+    } else { asset_bytes(s.curl,a) }
+    if data.is_empty() || fingerprint(data.view_of()) != a.digest { return "Échec de téléchargement ou empreinte incorrecte" }
+    let zipfile = zip.Archive.from_bytes_with(data.view_of(),LIMITS) ?? return "Archive incorrecte"
+    let items: Vec<Change> = []
+    let error = upgrade_plan(root,ix,zipfile,mut items)
+    if !error.is_empty() { return move error }
+    let backup = "${s.base}/Donnees/avant-${ENGINES[ix]}-${std.time.wall_ns()}"
+    if !backup_engine(root,backup,items) { return "Sauvegarde impossible · aucune modification" }
+    if !stopped() || !upgrade_allowed(hybrid_state(root),ix,version) { return "Profil modifié ou jeu lancé · mise à jour annulée" }
+    apply_engine(root,backup,ix,items)
+}

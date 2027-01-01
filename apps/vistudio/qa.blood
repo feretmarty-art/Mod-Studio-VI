@@ -1,0 +1,145 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv fn network_test(base: str) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let tmp = std.os.env("TEMP") ?? return 1u8
+    let s = State { curl: win_tool("curl"), base: tmp.clone() }
+    let text = ""
+    text.push(extra_store(mut s,false))
+    text.push("\n")
+    text.push(extra_store(mut s,true))
+    text.push("\n")
+    text.push(discover(mut s,false))
+    text.push("\n")
+    text.push(discover(mut s,true))
+    s.catalog = load_store(base)
+    s.prefs.root = tmp.clone()
+    let failures: u64 = 0
+    for id in ["vi-interiors","vi-interiors-homes","vi-interiors-shops"] {
+        let ix = find_mod(s.catalog,id)
+        if ix >= s.catalog.mods.len() { failures += 1; continue }
+        s.plan = Plan {}
+        let result = download(mut s,ix)
+        text.push("\n$id · ${s.plan.record.items.len()} fichiers · $result")
+        if s.plan.record.items.is_empty() || !s.plan.errors.is_empty() { failures += 1 }
+        for k in 0..std.num.min(3u64,s.plan.errors.len()) { text.push("\n${s.plan.errors[k]}") }
+    }
+    s.prefs.root = ""
+    std.sys.Fs.make_dir_all("$tmp/Laboratoire/mods") ?? return 4u8
+    include_deps(s.catalog,mut s.prefs.queue,"vi-interiors-homes")
+    include_deps(s.catalog,mut s.prefs.queue,"vi-interiors-shops")
+    let status = plan_queue(mut s)
+    text.push("\n$status · ${s.plan.record.items.len()} fichiers")
+    for k in 0..std.num.min(3u64,s.plan.errors.len()) { text.push("\n${s.plan.errors[k]}") }
+    if s.plan.record.items.is_empty() || !s.plan.errors.is_empty() { failures += 1 }
+    std.sys.write_text("$tmp/sources-test.txt",text) ?? return 2u8
+    if failures > 0 { return 3u8 }
+    0u8
+}
+
+/// Offline acceptance path. Writes only inside a newly created temporary tree.
+priv fn acceptance(base: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let temp = std.os.env("TEMP") ?? return 10u8
+    let root = "$temp/Studio-test-${std.time.wall_ns()}"
+    std.sys.Fs.create_dir_mode(root,448) ?? return 11u8
+    let sandbox = "$root/Laboratoire"
+    for sub in ["Laboratoire/mods","Exports","Donnees"] { std.sys.Fs.make_dir_all("$root/$sub") ?? return 12u8 }
+    let s = State { curl: win_tool("curl"), base: base.clone(), catalog: load_store(base) }
+    if s.catalog.mods.is_empty() { return 13u8 }
+    let direct: u64 = 0
+    for m in s.catalog.mods { if m.direct { direct += 1 } }
+    let report = "aVIary · ${s.catalog.mods.len()} fiches / $direct recettes prises en charge\n"
+
+    let z = zip.Archive.new()
+    let data = std.bytes.of_str("[test]\nenabled=1")
+    z.put("mods/Test/demo.ini", data.view_of(), .Deflated) ?? return 14u8
+    std.sys.Fs.write("$root/Exports/MonProjet-1.zip",z.to_bytes()) ?? return 14u8
+    s.base = root.clone()
+    let mut_plan = prepare(sandbox,["$root/Exports/MonProjet-1.zip"],"auto")
+    if !mut_plan.errors.is_empty() || mut_plan.record.items.len() != 1 { return 15u8 }
+    mut_plan.armed = true
+    let msg = commit(root,mut mut_plan)
+    let file = "$sandbox/mods/Test/demo.ini"
+    report.push("$msg\n")
+    std.sys.write_text("$root/test.txt",report) ?? return 16u8
+    if !exists(file) || read_small(file,524288) != "[test]\nenabled=1" { return 17u8 }
+    reload(mut s)
+    if s.journals.len() != 1 || s.profile.config.len() != 1 { return 18u8 }
+    let off = deploy(root,mut s.journals[0],false)
+    if exists(file) { return 19u8 }
+    let on = deploy(root,mut s.journals[0],true)
+    if read_small(file,524288) != "[test]\nenabled=1" { return 20u8 }
+    report.push("$off\n$on\n")
+    if !save_prefs(root,s.prefs) { return 21u8 }
+    let _ = std.json.decode<Prefs>(read_small("$root/Donnees/studio.json",8192)) ?? return 22u8
+    let proof = support_check(base,root)
+    if proof != 0u8 { return proof }
+    let safe = stopped()
+    report.push("Jeu fermé ou aucun processus reconnu · $safe\n")
+    std.sys.write_text("$root/test.txt",report) ?? return 23u8
+
+    0u8
+}
+
+// Exercise the actual offline packs under the temporary acceptance directory.
+priv fn support_check(base: str, root: str) -> u8 needs { std.sys.Fs } {
+    for version in ["1.2.2","1.2.5"] {
+        let profile = "$root/$version"
+        std.sys.Fs.make_dir_all("$profile/native/native") ?? return 24u8
+        std.sys.Fs.make_dir_all("$profile/mods") ?? return 25u8
+        let h = Hybrid { ready: true, vise: version.clone(), hook: "0.38.1" }
+        let p = Plan { record: Journal { root: profile.clone() } }
+        scan_luau(mut p.support,"local Math = require('math_helpers')\nvise.ui.on_hud(fn)",true)
+        scan_luau(mut p.support,"vise.ui.on_hud(fn)",false)
+        resolve_support(base,h,mut p)
+        if !p.errors.is_empty() || p.support.additions.len() != 4 { return 26u8 }
+        if !install_shared(profile,h,p.support).is_empty() { return 27u8 }
+        let retry = Plan { record: Journal { root: profile.clone() } }
+        retry.support.wanted = p.support.wanted.clone()
+        resolve_support(base,h,mut retry)
+        if !retry.errors.is_empty() || !retry.support.additions.is_empty() || retry.record.shared.len() != 4 { return 28u8 }
+        undo_shared(profile,p.support.additions,4)
+        for e in p.support.additions { if exists("$profile/${e.rel}") { return 29u8 } }
+    }
+    0u8
+}
+
+priv fn engine_test(base: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Fs } {
+    let s = State { curl: win_tool("curl"), base: base.clone() }
+    let report = refresh_engines(mut s)
+    let tmp = std.os.env("TEMP") ?? return 1u8
+    let failures: u64 = 0
+    for i in 0..2u64 {
+        if s.engines[i].items.is_empty() { failures += 1 }
+        for a in s.engines[i].items {
+            let result = retrieve(s.curl,tmp,i,a)
+            report.push("\n${a.name} · $result")
+            if path_hash(engine_file(tmp,a)) != a.digest { failures += 1 }
+        }
+    }
+    s.base = "$tmp/verification-${std.time.wall_ns()}"
+    std.sys.Fs.make_dir_all("${s.base}/Donnees") ?? return 4u8
+    std.sys.Fs.make_dir_all("${s.base}/Telechargements") ?? return 5u8
+    for i in 0..2u64 {
+        if s.engines[i].items.is_empty() { continue }
+        let a = s.engines[i].items[0]
+        let b = std.sys.Fs.read_regular_bounded(engine_file(tmp,a),134217728) ?? return 6u8
+        std.sys.Fs.write(engine_file(s.base,a),b.into_vec()) ?? return 7u8
+        let path = engine_root(s.base,i)
+        let sub = if i == 0 { "plugins" } else { "mods" }
+        std.sys.Fs.make_dir_all("$path/$sub") ?? return 8u8
+        let p = prepare_engine(s,i)
+        report.push("\n${ENGINES[i]} · ${p.record.items.len()} fichiers")
+        for k in 0..std.num.min(3u64,p.errors.len()) { report.push("\n${p.errors[k]}") }
+        if !p.errors.is_empty() || p.record.items.is_empty() { failures += 1; continue }
+        p.armed = true
+        let msg = commit(s.base,mut p)
+        report.push("\n$msg")
+        if p.record.state != "actif" { failures += 1; continue }
+        let result = deploy(s.base,mut p.record,false)
+        report.push("\n$result")
+        if p.record.state != "désactivé" { failures += 1 }
+    }
+    std.sys.write_text("$tmp/engines.txt",report) ?? return 2u8
+    if failures > 0 { 3u8 } else { 0u8 }
+}

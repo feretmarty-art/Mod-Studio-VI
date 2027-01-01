@@ -1,0 +1,205 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+@derive(std.Json)
+priv struct ModLink {
+    root: str
+    rel: str
+    id: str
+    version: str
+}
+
+@derive(std.Json)
+priv struct Prefs {
+    links: Vec<ModLink> = []
+    root: str = ""
+    profiles: Vec<str> = []
+    favorites: Vec<str> = []
+    queue: Vec<str> = []
+    authors: Vec<str> = []
+    pinned: Vec<str> = []
+    history: Vec<str> = []
+    collections: Vec<str> = []
+    compact: bool = false
+}
+
+@derive(std.Json)
+priv struct FileRow {
+    rel: str
+    size: u64
+    kind: str
+}
+
+@derive(std.Json)
+priv struct Profile {
+    bindings: Vec<Binding> = []
+    hybrid: Hybrid = Hybrid {}
+    files: Vec<FileRow> = []
+    config: Vec<str> = []
+    runtime: Vec<str> = []
+    log: Vec<str> = []
+    warnings: Vec<str> = []
+    bytes: u64 = 0
+    stopped: u64 = 0
+    plugins: u64 = 0
+    scripts: u64 = 0
+    folder: bool = false
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+priv fn directory(path: str) -> bool needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat(path) ?? return false
+    info.kind is .Dir
+}
+
+priv fn base_dir() -> str needs { std.sys.Fs, std.sys.Env } {
+    if std.os.argv0_bytes() is .Some(bytes) {
+        let path = bytes.to_str() ?? ""
+        let base = std.path.parent_in(.Windows, path) ?? "."
+        if directory("$base/Ressources") { return std.sys.Fs.resolve(base) ?? base.clone() }
+    }
+    if directory("GTA6 Mod Studio Blood/Ressources") {
+        return std.sys.Fs.resolve("GTA6 Mod Studio Blood") ?? "GTA6 Mod Studio Blood"
+    }
+    std.sys.Fs.resolve(".") ?? "."
+}
+
+priv fn leaf(path: str) -> str { std.path.file_name_in(.Windows, path) ?? path.clone() }
+
+priv fn size_text(n: u64) -> str {
+    if n >= 1048576 { return "${n / 1048576},${n % 1048576 * 10 / 1048576} Mio" }
+    if n >= 1024 { return "${n / 1024} Kio" }
+    "$n o"
+}
+
+priv fn kind_of(path: str) -> str {
+    let p = std.text.lower(path)
+    if p.ends_with(".disabled") { return "Désactivé" }
+    if p.ends_with(".asi") || p.ends_with(".dll") { return "Module" }
+    if p.ends_with(".lua") || p.ends_with(".luau") || p.ends_with(".js") { return "Script" }
+    for ext in [".ini", ".cfg", ".json", ".toml", ".xml", ".yaml", ".yml"] {
+        if p.ends_with(ext) { return "Réglage" }
+    }
+    if p.ends_with(".log") { return "Journal" }
+    "Ressource"
+}
+
+priv fn one_of(value: str, choices: str) -> bool {
+    if value.contains("|") { return false }
+    choices.contains("|$value|")
+}
+
+priv const MAX_FILES: u64 = 20000
+
+priv fn walk(mut p: Profile, root: str, sub: str, depth: u64) needs { std.sys.Fs } {
+    if depth > 12 || p.files.len() >= MAX_FILES { return }
+    let dir = if sub.is_empty() { root.clone() } else { "$root/$sub" }
+    let list = std.sys.Fs.list(dir) ?? { p.warnings.push("Accès refusé · $dir"); return }
+    for e in list {
+        if p.files.len() >= MAX_FILES { return }
+        let name = std.text.lower(e.name)
+        let rel = if sub.is_empty() { e.name.clone() } else { "$sub/${e.name}" }
+        if e.kind is .Symlink { p.warnings.push("Lien ignoré · $rel"); continue }
+        if e.kind is .Dir {
+            if depth == 0 && !one_of(name, "|mods|plugins|scripts|packages|") { continue }
+            if one_of(name, "|backup|saves|savegames|modstore|cache|.git|") { continue }
+            walk(mut p, root, rel, depth + 1)
+            continue
+        }
+        if !(e.kind is .File) { continue }
+        let kind = kind_of(name)
+        if depth == 0 {
+            if one_of(name, "|vicehook.dll|vise_core.dll|vicehook.asi|vise.asi|") { p.runtime.push(e.name.clone()) }
+            if kind == "Ressource" || (kind == "Module" && !name.ends_with(".asi") && !p.runtime.contains(e.name)) { continue }
+        }
+        let st = std.sys.Fs.stat("$root/$rel") ?? continue
+        if kind == "Réglage" { p.config.push(rel.clone()) }
+        if kind == "Journal" && !p.log.contains(rel) { p.log.push(rel.clone()) }
+        if kind == "Désactivé" { p.stopped += 1 }
+        if kind == "Script" { p.scripts += 1 }
+        if kind == "Module" { p.plugins += 1 }
+        if st.len == 0 && (kind == "Module" || kind == "Script") { p.warnings.push("Fichier vide · $rel") }
+        p.bytes += st.len
+        p.files.push(FileRow { rel: move rel, size: st.len, kind: move kind })
+    }
+}
+
+priv fn inventory(root: str) -> Profile needs { std.sys.Fs } {
+    let p = Profile {}
+    if root.is_empty() || !directory(root) { return move p }
+    p.folder = directory("$root/mods") || directory("$root/plugins")
+    if !p.folder { p.warnings.push("Dossier mods ou plugins introuvable"); return move p }
+    p.hybrid = hybrid_state(root)
+    if p.hybrid.detected && native_layout(root) {
+        if !p.hybrid.ready { p.warnings.push(p.hybrid.reason.clone()) }
+        read_session(root,mut p.hybrid)
+        if exists("$root/native/native/vise.log") { p.log.push("native/native/vise.log") }
+        if exists("$root/mods/ViceHook.log") { p.log.push("mods/ViceHook.log") }
+        if exists("$root/mods/phone-kit.asi") && !directory("$root/scripts/phone_kit") {
+            p.warnings.push("Phone Kit · ressources scripts/phone_kit absentes à la racine du profil")
+        }
+        for sub in ["plugins","scripts","packages","mods"] {
+            let rel = "native/native/$sub"
+            if directory("$root/$rel") { walk(mut p,root,rel,1) }
+        }
+        for rel in ["native/native/vise_core.dll","native/native/vise.ini","native/native/vise.log"] {
+            let st = std.sys.Fs.stat("$root/$rel") ?? continue
+            if !(st.kind is .File) { continue }
+            let kind = kind_of(rel)
+            if kind == "Module" { p.plugins += 1; p.runtime.push(rel.clone()) }
+            if kind == "Réglage" { p.config.push(rel.clone()) }
+            if kind == "Journal" && !p.log.contains(rel) { p.log.push(rel.clone()) }
+            p.bytes += st.len
+            p.files.push(FileRow { rel: rel.clone(), size: st.len, kind: move kind })
+        }
+    }
+    if exists("$root/mods/ViceHook.dll") { p.runtime.push("mods/ViceHook.dll") }
+    walk(mut p, root, "", 0)
+    let budget: u64 = 16777216
+    for i in 0..p.files.len() {
+        let row = p.files[i].clone()
+        if row.size > budget || row.size > 1048576 || !one_of(row.kind,"|Script|Réglage|") || !safe_parts(row.rel) { continue }
+        budget -= row.size
+        inspect_controls(mut p,row,"$root/${row.rel}")
+    }
+    if p.files.len() >= MAX_FILES { p.warnings.push("Inventaire partiel · limite de 20 000 fichiers") }
+    if p.runtime.len() > 1 && !p.hybrid.ready { p.warnings.push("Plusieurs moteurs détectés à la racine. Vérifier le routage.") }
+    if p.scripts > 0 && p.runtime.is_empty() { p.warnings.push("Scripts présents sans moteur identifié à la racine") }
+    move p
+}
+
+priv fn fingerprint(data: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(data)) }
+
+priv fn path_hash(path: str) -> str needs { std.sys.Fs } {
+    let b = std.sys.Fs.read_regular_bounded_nofollow(path, 134217728) ?? return ""
+    fingerprint(b.view_of())
+}
+
+priv fn write_new(path: str, data: [u8]) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .CreateNew) ?? return false
+    let ok = try { std.sys.Fs.write_all(fd, data)?; true } catch { std.sys.IoError { .. } => false }
+    std.sys.Fs.close(move fd) ?? return false
+    ok
+}
+
+priv struct Export { name: str, suffix: str }
+priv fn export_text(base: str, file: Export, text: str) -> str needs { std.sys.Fs } {
+    let name = file.name
+    let suffix = file.suffix
+    let data = std.bytes.of_str(text)
+    for i in 1..10000u64 {
+        let path = "$base/Exports/$name-$i.$suffix"
+        if exists(path) { continue }
+        if write_new(path, data.view_of()) { return "Export enregistré · $name-$i.$suffix" }
+        return "Écriture de l’export impossible"
+    }
+    "Dossier d’export plein"
+}
+
+priv fn save_prefs(base: str, prefs: Prefs) -> bool needs { std.sys.Fs } {
+    std.sys.write_text("$base/Donnees/studio.json", std.json.encode(prefs)) ?? return false
+    true
+}

@@ -1,0 +1,29 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv fn log_report(s: State) -> str needs { std.sys.Fs } {
+    let root = active_root(s)
+    let report = ""
+    let count: u64 = 0
+    let opened: u64 = 0
+    let skipped: u64 = 0
+    for file in s.profile.log {
+        if opened >= 32 || count >= 90 { break }
+        let raw = read_small("$root/$file",8388608)
+        if raw.is_empty() { skipped += 1; continue }
+        opened += 1
+        let rows = raw.lines()
+        for i in 0..rows.len() {
+            if count >= 90 { break }
+            let lower = std.text.lower(rows[i])
+            let found = for word in ["error","erreur","failed","missing","exception","fatal","crash","warn","incompatible","introuvable"] {
+                if lower.contains(word) { break true }
+            } else { false }
+            if !found { continue }
+            report.push("\n$file  ·  ligne ${i+1}\n${cut(rows[i],280)}\n")
+            count += 1
+        }
+    }
+    if count == 0 { report.push("Aucune ligne correspondante dans les journaux lus.\n") }
+    "$opened journaux lus · $skipped vides ou inaccessibles · $count lignes à examiner\nLimites · 32 journaux UTF-8 de 8 Mio et 90 résultats.\n$report"
+}

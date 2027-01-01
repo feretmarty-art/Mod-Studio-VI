@@ -1,0 +1,271 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv fn packet(s: State, full: bool) -> str {
+    let releases: Vec<Release> = [s.engines[0].clone(),s.engines[1].clone()]
+    let flags: Vec<bool> = []
+    for b in s.parts { flags.push(b) }
+    let out = "{\"prefs\":"
+    let checked: Vec<bool> = []
+    let allowed: Vec<bool> = []
+    for i in 0..2u64 {
+        checked.push(s.checked[i])
+        allowed.push(upgrade_allowed(s.profile.hybrid,i,s.engines[i].version))
+    }
+    out.push(std.json.encode(s.prefs))
+    out.push(",\"feeds\":${std.json.encode(s.feeds)}")
+    out.push(",\"trial\":${std.json.encode(s.trial)}")
+    out.push(",\"checked\":${std.json.encode(checked)},\"canUpgrade\":${std.json.encode(allowed)}")
+    out.push(",\"profile\":${std.json.encode(s.profile)},\"journals\":${std.json.encode(s.journals)}")
+    out.push(",\"engines\":${std.json.encode(releases)},\"downloads\":${std.json.encode(s.downloads)},\"parts\":${std.json.encode(flags)}")
+    out.push(",\"note\":${std.json.encode(s.note)},\"body\":${std.json.encode(s.text)},\"heading\":${std.json.encode(s.label)}")
+    out.push(",\"root\":${std.json.encode(active_root(s))},\"privateMode\":${s.private_mode},\"day\":${std.json.encode(s.today)}")
+    out.push(",\"schedule\":${s.schedule},\"autoqueue\":${s.autoqueue},\"issues\":${std.json.encode(issues(s.catalog,s.prefs.queue))}")
+    out.push(",\"registry\":${std.json.encode(s.catalog.status)},\"date\":${std.json.encode(s.catalog.date)}")
+    if s.tab == 22 {
+        out.push(",\"additions\":${std.json.encode(s.plan.support.additions)}")
+        out.push(",\"plan\":${std.json.encode(s.plan.record)},\"errors\":${std.json.encode(s.plan.errors)},\"notes\":${std.json.encode(s.plan.notes)}")
+        out.push(",\"adopting\":${s.plan.adopting},\"manual\":${!s.paths.is_empty()},\"target\":${std.json.encode(s.target)},\"armed\":${s.plan.armed}")
+    }
+    out.push(",\"repo\":${std.json.encode(s.repo)},\"publication\":${std.json.encode(s.publication)}")
+    if full { out.push(",\"mods\":${std.json.encode(s.catalog.mods)},\"sync\":${std.json.encode(s.sync)}") }
+    out.push("}\n")
+    move out
+}
+
+priv fn engine_command(mut s: State, req: std.json.Value) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, ui.desktop.Host } {
+    let op = field(req,"op")
+    let value = field(req,"value")
+    let i = get(req,"i").as_u64() ?? 0
+    let j = get(req,"j").as_u64() ?? 0
+    let k = find_mod(s.catalog,value)
+    let valid = k < s.catalog.mods.len()
+    s.note = ""
+    s.text = ""
+    s.label = ""
+    if op == "prepareTrial" && valid {
+        let text = prepare_trial(mut s,k,req)
+        notice(mut s,text)
+        return false
+    }
+    if op != "session" && !(op == "bind" && field(req,"trialId") == s.trial.id) {
+        s.trial = Trial {}
+        s.trial_path = ""
+    }
+    if op == "trial" || op == "pickedTrial" {
+        if !valid || field(req,"root") != active_root(s) || field(req,"release") != s.catalog.mods[k].release { s.note = "Profil ou fiche modifié · relancer le test"; return false }
+        let local = if op == "pickedTrial" { field(req,"path") } else { "" }
+        if op == "pickedTrial" && local.is_empty() { return false }
+        reload(mut s)
+        s.trial_path = local.clone()
+        s.trial = simulate_mod(s,s.catalog.mods[k],local)
+        return false
+    }
+    if op == "init" || op == "session" {
+        let root = active_root(s)
+        if op == "session" { read_session(root,mut s.profile.hybrid) }
+        live_session(root,mut s.profile.hybrid,req)
+        return op == "init"
+    }
+    if one_of(op,"|feedCreate|feedUpdate|feedToggle|feedRemove|feedBackground|") { return feed_command(mut s,req) }
+    if op == "reloadIndex" {
+        let text = sync_catalog(mut s)
+        if s.autoqueue && !s.private_mode { let _ = update_candidates(mut s) }
+        notice(mut s,text)
+        if !s.private_mode { let _ = save_prefs(s.base,s.prefs) }
+        return true
+    }
+    if op == "repository" {
+        s.repo = repo_name(value.trim())
+        s.publication = repo_release(s.curl,s.repo)
+        if s.repo.is_empty() { notice(mut s,"Adresse attendue · https://github.com/auteur/dépôt") }
+        else if s.publication.version.is_empty() { notice(mut s,"Publication stable introuvable ou accès GitHub limité") }
+        else if s.publication.items.is_empty() { notice(mut s,"Aucun ZIP avec empreinte exploitable pour cette publication") }
+        return false
+    }
+    if op == "repoDownload" {
+        if value != s.repo { notice(mut s,"Relancer la vérification du dépôt"); return false }
+        let text = repo_download(s,i)
+        notice(mut s,text)
+        return false
+    }
+    if op == "modLink" {
+        let root = active_root(s)
+        let rel = field(req,"rel")
+        let version = field(req,"version")
+        if s.private_mode || field(req,"root") != root || (!valid && !value.is_empty()) || !safe_parts(rel) || version.len() > 48 { notice(mut s,"Vérifier le profil et la fiche choisie"); return false }
+        let prefs = s.prefs.clone()
+        for n in 0..prefs.links.len() {
+            if prefs.links[n].root == root && prefs.links[n].rel == rel { let _ = prefs.links.remove(n) ?? return false; break }
+        }
+        if !value.is_empty() { prefs.links.push(ModLink {root: root.clone(),rel: rel.clone(), id: value.clone(), version: version.clone()}) }
+        if !save_prefs(s.base,prefs) { notice(mut s,"Enregistrement impossible"); return false }
+        s.prefs = move prefs
+        notice(mut s,"Suivi des versions actualisé")
+        return false
+    }
+    if op == "bind" {
+        if s.private_mode || !stopped() { notice(mut s,"Quitter la session privée et fermer le jeu et le lanceur"); return false }
+        if field(req,"root") != active_root(s) || i >= s.profile.bindings.len() { notice(mut s,"Actualiser le profil"); return false }
+        let binding = s.profile.bindings[i]
+        if binding.rel != field(req,"rel") || binding.digest != field(req,"digest") || binding.line != j { notice(mut s,"Réglage périmé"); return false }
+        let text = change_binding(s,binding,value)
+        reload(mut s)
+        notice(mut s,text)
+        return false
+    }
+    if op == "modAction" {
+        let msg = library_action(s,req)
+        reload(mut s)
+        if value == "verify" { panel(mut s,"Vérification des fichiers",msg) }
+        else { notice(mut s,msg) }
+        return false
+    }
+    if op == "adopt" {
+        s.paths.clear()
+        s.plan = adopt_plan(s,strings(req,"paths"),value)
+        s.tab = 22
+        s.back = 4
+        s.planned_at = std.sys.Clock.now()
+        return false
+    }
+    if op == "pickedzip" {
+        let list = strings(req,"paths")
+        if list.is_empty() || list.len() > 40 { notice(mut s,"Nombre d’archives incorrect"); return false }
+        s.paths = move list
+        s.target = "auto"
+        inspect_paths(mut s)
+        s.planned_at = std.sys.Clock.now()
+        return false
+    }
+    if op == "exportProfile" {
+        reload(mut s)
+        let text = export_text(s.base, Export { name: "Profil", suffix: "json" }, std.json.encode(snapshot_entries(s)))
+        notice(mut s,text)
+        return false
+    }
+    if op == "pickedcompareProfile" {
+        let list = strings(req,"paths")
+        if list.len() != 1 { return false }
+        let old = std.json.decode<Vec<Entry>>(read_small(list[0],8388608)) ?? { notice(mut s,"Inventaire de profil illisible ou invalide"); return false }
+        reload(mut s)
+        let text = compare_entries(old,snapshot_entries(s))
+        panel(mut s,"Différences avec le profil exporté",text)
+        return false
+    }
+    if op == "pickedlist" {
+        let list = strings(req,"paths")
+        if !list.is_empty() {
+            let text = read_selection(mut s,read_small(list[0],2097152))
+            notice(mut s,text)
+            if !s.private_mode { let _ = save_prefs(s.base,s.prefs) }
+        }
+        return false
+    }
+    if op == "engine" && i < 2 && j < s.engines[i].items.len() {
+        let message = retrieve(s.curl,s.base,i,s.engines[i].items[j])
+        engine_cache(mut s)
+        notice(mut s,message)
+        return false
+    }
+    if op == "upgrade" && i < 2 {
+        let text = update_engine(s,i,value,field(req,"root"))
+        reload(mut s)
+        panel(mut s,"Mise à jour · ${ENGINES[i]}",text)
+        return false
+    }
+    if op == "engines" {
+        reload(mut s)
+        let text = refresh_engines(mut s)
+        engine_cache(mut s)
+        notice(mut s,text)
+        return false
+    }
+    let msg: Msg = match op {
+        "favorite" => { if !valid { return false }; .Favorite(k) }
+        "follow" => { if !valid { return false }; .Follow(k) }
+        "pin" => { if !valid { return false }; .Pin(k) }
+        "queue" => { if !valid { return false }; .Queue(k) }
+        "remove" => .DropQueue(i)
+        "dependencies" => { if !valid { return false }; .Resolve(k) }
+        "download" => { if !valid { return false }; .Fetch(k) }
+        "check" => .CheckQueue
+        "clear" => .Clear
+        "saveList" => .SaveList
+        "save" => { s.collection = cut(value,80); .Collection }
+        "load" => { if i >= s.prefs.collections.len() { return false }; .LoadCollection(i) }
+        "forget" => .DeleteCollection(i)
+        "profile" => { if i >= s.prefs.profiles.len() { return false }; .Switch(s.prefs.profiles[i].clone()) }
+        "usePath" => .Switch(value.clone())
+        "lab" => .Switch("")
+        "engineLab" => .Lab(i == 0)
+        "part" => .Part(i)
+        "stage" => .PrepareEngine(i)
+        "target" => { if s.paths.is_empty() || !one_of(value,"|auto|mods|plugins|scripts|packages|") { return false }; .Target(value.clone()) }
+        "arm" => { if s.tab != 22 || !s.plan.errors.is_empty() { return false }; .Arm }
+        "install" => .Install
+        "cancel" => .Cancel
+        "rescan" => .Rescan
+        "audit" => .Audit
+        "toggle" => { if i >= s.journals.len() || !one_of(s.journals[i].state,"|actif|désactivé|") { return false }; s.choice = i; s.tab = 24; .Toggle(i) }
+        "logs" => .Logs
+        "fps" => .Simulate
+        "snapshot" => .Snapshot
+        "diff" => .CompareFiles
+        "report" => .Checkpoint
+        "export" => .Export
+        "reveal" => .OpenFolder
+        "showLocal" => {
+            if i >= s.profile.files.len() || s.profile.files[i].rel != value || !safe_parts(value) { return false }
+            .Reveal("${active_root(s)}/$value")
+        }
+        "file" => {
+            if i >= s.profile.files.len() || !safe_parts(s.profile.files[i].rel) { return false }
+            let row = s.profile.files[i]
+            if one_of(row.kind,"|Réglage|Script|Journal|") { .ShowFile(row.rel.clone()) }
+            else { .Reveal("${active_root(s)}/${row.rel}") }
+        }
+        "private" => .Private
+        "compact" => .Compact
+        "schedule" => { if i > 1440 { return false }; .Schedule(i) }
+        "auto" => .AutoQueue
+        "updates" => .Updates
+        _ => { notice(mut s,"Demande inconnue"); return false }
+    }
+    dispatch(mut s,move msg)
+    false
+}
+
+priv fn channel(base: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, ui.desktop.Host } {
+    let s = launch_state(base)
+    let input = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Stdio.read_in(mut input) ?? return 0u8
+        if n == 0 { break }
+        if input.len() > 2097152 { return 31u8 }
+        if input.view_of()[input.len()-1] != 10 { continue }
+        let req = std.json.Value.parse_bytes(input.view_of()) ?? return 32u8
+        input = std.bytes.Bytes.new()
+        if field(req,"op") == "feedBackground" || field(req,"op") == "feedList" {
+            if field(req,"op") == "feedBackground" { let _ = feed_command(mut s,req) }
+            let list: Vec<str> = []
+            if !s.private_mode { for f in s.feeds { if f.enabled { list.push(f.url.clone()) } } }
+            let answer = std.bytes.of_str("${std.json.encode(list)}\n")
+            std.sys.Stdio.write_out(answer.view_of()) ?? return 0u8
+            continue
+        }
+        if field(req,"op") == "lookupEngine" {
+            let hint = lookup_engine(s,field(req,"value"))
+            let answer = std.bytes.of_str("{\"engineHint\":${std.json.encode(hint)}}\n")
+            std.sys.Stdio.write_out(answer.view_of()) ?? return 0u8
+            continue
+        }
+        let full = engine_command(mut s,req)
+        let response = if field(req,"op") == "session" {
+            "{\"root\":${std.json.encode(active_root(s))},\"session\":${std.json.encode(s.profile.hybrid)}}\n"
+        } else { packet(s,full) }
+        let data = std.bytes.of_str(response)
+        std.sys.Stdio.write_out(data.view_of()) ?? return 0u8
+    }
+    0u8
+}

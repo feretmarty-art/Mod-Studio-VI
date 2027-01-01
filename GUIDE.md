@@ -6,7 +6,7 @@
 
 ## Premier lancement
 
-1. Télécharge `Mod-Studio-VI-0.10.0-win-x64.zip` dans les fichiers de la version. Les archives « Source code » générées par GitHub contiennent uniquement la documentation.
+1. Télécharge `Mod-Studio-VI-0.10.0-win-x64.zip` dans les fichiers de la version. Les archives « Source code » de la publication initiale v0.10.0 précèdent l’ouverture du code. Les sources et les instructions de compilation sont sur la [branche principale](https://github.com/feretmarty-art/Mod-Studio-VI/blob/main/BUILD.md).
 2. Utilise **Extraire tout** dans un dossier où ton compte Windows peut écrire. Garde `Interface`, `Moteur`, `Ressources` et `Licences` à côté de `Mod Studio VI.exe`.
 3. Ouvre **Mod Studio VI.exe**. Si Windows signale un composant manquant, installe [.NET Desktop Runtime 8 x64](https://dotnet.microsoft.com/fr-fr/download/dotnet/8.0) ou [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). L’application utilise aussi `curl.exe` et `tasklist.exe` de Windows.
 4. Choisis **FR** ou **EN** dans la barre du haut. Les textes fournis par les auteurs restent dans leur langue d’origine si aucune traduction n’est disponible.

@@ -1,0 +1,92 @@
+// Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+namespace vistudio
+
+priv fn between(text: str, start: str, end: str) -> str {
+    let n = text.find(start) ?? return ""
+    let i = n + start.len()
+    let j = text.find_from(end,i) ?? return ""
+    text[i..j].clone()
+}
+
+priv fn unescape(t: str) -> str {
+    t.replace("&amp;","&").replace("&#8217;","’").replace("&#8211;","–").replace("&#038;","&").replace("&#039;","’").replace("&quot;","\"").replace("&nbsp;"," ")
+}
+
+priv fn fr_rows(html: str) -> Vec<Mod> {
+    let rows: Vec<Mod> = []
+    let prefix = "https://gta6-mods.fr/en/"
+    let blocks = html.split("jet-listing-grid__item ")
+    for i in 1..blocks.len() {
+        let block = blocks[i]
+        let slug = between(block,"href=\"$prefix","/\"")
+        if slug.is_empty() || slug == "mods" || slug.contains("/") || !safe_parts(slug) { continue }
+        let page = "$prefix$slug/"
+        let name = unescape(between(block,"elementor-heading-title elementor-size-default\">","</h3>"))
+        let version = between(block,"mod-version ","</div></div>")
+        let who = between(block,"href=\"${prefix}profile/","</a>")
+        let author = unescape(between("$who<","\">","<"))
+        let title = if name.is_empty() || name.contains("<") || name.len() > 180 { slug.replace("-"," ") } else { name.clone() }
+        let img = between(block,"src=\"https://img.gta6-mods.fr/","\"")
+        rows.push(Mod {
+            photos: if img.is_empty() { [] } else { ["https://img.gta6-mods.fr/$img"] }
+            source: "GTA6-Mods.fr", id: "fr:$slug", category: "Divers", title: title.clone()
+            release: cut(between("$version<","elementor-size-default\">","<"),18)
+            author: author.clone(), page: page.clone()
+            summary: "Consulter la fiche du site puis importer manuellement le ZIP."
+            search: std.text.lower("$title $author $page https://gta6-mods.fr/$slug/")
+        })
+    }
+    move rows
+}
+
+priv fn hub_rows(data: [u8]) -> Vec<Mod> {
+    let out: Vec<Mod> = []
+    let obj = std.json.Value.parse_bytes(data) ?? return []
+    let rows = if obj.is_array() { obj.clone() } else if get(obj,"mods").is_array() { get(obj,"mods") }
+        else if get(obj,"items").is_array() { get(obj,"items") } else { get(obj,"data") }
+    for i in 0..std.num.min(100u64,rows.len()) {
+        let .Some(row) = rows.at_view(i) else { continue }
+        let slug = field(row,"slug")
+        if !safe_parts(slug) || slug.contains("/") { continue }
+        let title = field(row,"title")
+        let page = field(row,"source_url")
+        let cover = field(row,"cover_url")
+        let link = if page.starts_with("https://vise.website/") || page.starts_with("https://github.com/") { page.clone() } else { "https://vise.website/" }
+        out.push(Mod {
+            photos: if cover.starts_with("/media/") { ["https://vise.website$cover"] } else { [] }
+            published: day(field(row,"created_at")), date: day(field(row,"updated_at")), source: "VISE Hub", id: "hub:$slug", title: if title.is_empty() { slug.clone() } else { title.clone() }
+            page: move link, category: cat_name(field(row,"category")), summary: field(row,"summary"), release: field(row,"latest_version")
+            author: field(get(row,"author"),"display_name"), search: std.text.lower("$title $slug $page")
+        })
+    }
+    move out
+}
+
+priv fn discover(mut s: State, hub: bool) -> str needs { std.sys.Process } {
+    let source = if hub { "VISE Hub" } else { "GTA6-Mods.fr" }
+    let page = if hub { s.hub_page } else { s.fr_page }
+    let url = if hub { "https://vise.website/api/v1/mods?page=$page&limit=50&q=" }
+        else if page == 1 { "https://gta6-mods.fr/en/mods/" }
+        else { "https://gta6-mods.fr/en/mods/jsf/jet-engine:gta6_archive_mods/pagenum/$page/" }
+    let data = fetch(s.curl,url,4194304)
+    if data.is_empty() { return "$source · réponse indisponible" }
+    let text = data.to_str() ?? return "$source · réponse illisible"
+    let pages = if hub {
+        let obj = std.json.Value.parse(text) ?? return "$source · JSON illisible"
+        get(obj,"pages").as_u64() ?? 0
+    } else { std.num.parse_u64(between(text,"data-pages=\"","\"")) ?? 0 }
+    let rows = if hub { hub_rows(data.view_of()) } else { fr_rows(text) }
+    let n: u64 = 0
+    for row in rows {
+        if find_mod(s.catalog,row.id) == s.catalog.mods.len() { s.catalog.mods.push(row.clone()); n += 1 }
+    }
+    s.page_ok = !rows.is_empty()
+    s.last_page = pages > 0 && page >= pages
+    if hub { s.hub_page += 1 } else { s.fr_page += 1 }
+    if n == 0 { return "$source · aucune nouvelle fiche sur cette page" }
+    go(mut s,1)
+    s.filter = if hub { 16 } else { 15 }
+    results(mut s)
+    s.offset = (s.results.len()-n) / 12 * 12
+    "$source · page $page · $n fiches ajoutées"
+}
