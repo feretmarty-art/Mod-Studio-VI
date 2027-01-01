@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 326" width="1200" height="326" role="img" aria-labelledby="title desc">
+  <title id="title">Mode hybride de Mod Studio VI</title>
+  <desc id="desc">Un profil Suspect Native, deux chemins pour VISE et ViceHook et un contrôle de leur chargement dans le même processus du jeu.</desc>
+  <defs>
+    <linearGradient id="base" x1="0" y1="0" x2="1" y2=".4">
+      <stop stop-color="#191d22"/><stop offset=".6" stop-color="#101215"/><stop offset="1" stop-color="#142420"/>
+    </linearGradient>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#fff" opacity=".09"/></pattern>
+  </defs>
+  <rect width="1200" height="326" rx="18" fill="url(#base)"/>
+  <rect width="1200" height="326" rx="18" fill="url(#grid)"/>
+  <g fill="none" stroke-width="3">
+    <path d="M268 163h30c38 0 29-72 72-72h45m358 0h40c40 0 33 72 72 72h34" stroke="#ffd13c"/>
+    <path d="M268 163h30c38 0 29 72 72 72h45m358 0h40c40 0 33-72 72-72h34" stroke="#8cc4ff"/>
+  </g>
+  <circle cx="286" cy="163" r="6" fill="#f5f4eb"/>
+  <path d="M893 153l15 10-15 10z" fill="#78eab6"/>
+  <g font-family="Segoe UI, Arial, sans-serif" fill="#f6f7f8">
+    <path d="M46 67h11l-9 18H37zm16 0h11l-9 18H53zm16 0h11l-9 18H69z" fill="#ffd13c"/>
+    <g font-size="15" font-weight="700" letter-spacing="2">
+      <text x="101" y="82" fill="#ffd13c">PROFIL</text>
+      <text x="923" y="82" fill="#77e7ac">EN JEU</text>
+    </g>
+    <g font-size="32" font-weight="700"><text x="37" y="143">Une partie</text><text x="923" y="143">Deux moteurs</text></g>
+    <g font-size="21" fill="#bec5cc">
+      <text x="38" y="180">Suspect Native</text><text x="38" y="211">Mods actifs vérifiés</text>
+      <text x="924" y="180">Chargement dans</text><text x="924" y="211">le même processus</text>
+    </g>
+    <rect x="390" y="34" width="408" height="114" rx="12" fill="#29251a" stroke="#836b29"/>
+    <rect x="390" y="178" width="408" height="114" rx="12" fill="#172434" stroke="#45678b"/>
+    <g font-size="28" font-weight="700">
+      <text x="418" y="80" fill="#ffd13c">VISE</text>
+      <text x="418" y="224" fill="#9bcfff">ViceHook</text>
+    </g>
+    <g font-size="19" text-anchor="end" fill="#f6f7f8">
+      <text x="770" y="79">Speed Trap</text><text x="770" y="223">Chrono VI</text>
+    </g>
+    <g font-size="20" font-family="Consolas, monospace" fill="#d3d7dc">
+      <text x="418" y="118">native/native/scripts/</text><text x="418" y="262">mods/</text>
+    </g>
+  </g>
+</svg>
