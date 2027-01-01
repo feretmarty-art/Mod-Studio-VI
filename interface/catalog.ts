@@ -1,4 +1,5 @@
 // Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
+import { groupMods } from './variants'
 import type { Mod } from './studio'
 
 type Sync = {
@@ -42,7 +43,9 @@ export function buildFeed(
   )
   const latest = new Set<string>(sync?.latest || [])
   const changed = new Set<string>(sync?.changed || [])
-  const entries = mods.map((m, pos) => {
+  const { sources, media, related } = groupMods(mods)
+  const entries = mods.map((original, pos) => {
+    const m = media.get(original.id) ?? original
     const seen =
       arrivals.get(m.id) || (latest.has(m.id) ? safeDate(sync?.recent) : 0)
     const updated = safeDate(m.date)
@@ -83,7 +86,26 @@ export function buildFeed(
   const recent = entries.filter(
     (e) => Math.max(e.seen, e.updated, e.published) >= end - week,
   )
-  return { entries, byId, fresh, edits, recent }
+  function unique(rows: typeof entries) {
+    const seen = new Set<Mod[]>()
+    return rows.filter(({ m }) => {
+      const group = sources.get(m.id)!
+      if (seen.has(group)) return false
+      seen.add(group)
+      return true
+    })
+  }
+  return {
+    entries,
+    byId,
+    fresh,
+    edits,
+    recent,
+    sources,
+    related,
+    unique,
+    discover: unique(entries),
+  }
 }
 
 export type Feed = ReturnType<typeof buildFeed>
@@ -152,16 +174,7 @@ export function filterFeed(feed: Feed, v: View) {
       rows.sort((a, b) => b.m.photos.length - a.m.photos.length)
       break
   }
-  const hashes = new Set<string>()
-  const visible =
-    !v.group || v.page !== 1
-      ? rows
-      : rows.filter(({ m }) => {
-          if (!m.hash) return true
-          if (hashes.has(m.hash)) return false
-          hashes.add(m.hash)
-          return true
-        })
+  const visible = v.group && v.page === 1 ? feed.unique(rows) : rows
   return {
     mods: visible.map((e) => e.m),
     grouped: rows.length - visible.length,

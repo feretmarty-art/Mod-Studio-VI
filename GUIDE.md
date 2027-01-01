@@ -1,12 +1,12 @@
 # Mod Studio VI · Guide de prise en main
 
-**Version 0.10.0 en développement · Windows 64 bits · Français / English**
+**Version 0.11.0 en développement · Windows 64 bits · Français / English**
 
 [Page du projet](https://github.com/feretmarty-art/Mod-Studio-VI) · [Téléchargements](https://github.com/feretmarty-art/Mod-Studio-VI/releases) · [Signaler un problème](https://github.com/feretmarty-art/Mod-Studio-VI/issues)
 
 ## Premier lancement
 
-1. Télécharge `Mod-Studio-VI-0.10.0-win-x64.zip` dans les fichiers de la version. Les archives « Source code » de la publication initiale v0.10.0 précèdent l’ouverture du code. Les sources et les instructions de compilation sont sur la [branche principale](https://github.com/feretmarty-art/Mod-Studio-VI/blob/main/BUILD.md).
+1. Télécharge `Mod-Studio-VI-0.11.0-win-x64.zip` dans les fichiers de la version. Les archives « Source code » de la publication initiale v0.10.0 précèdent l’ouverture du code. Les sources et les instructions de compilation sont sur la [branche principale](https://github.com/feretmarty-art/Mod-Studio-VI/blob/main/BUILD.md).
 2. Utilise **Extraire tout** dans un dossier où ton compte Windows peut écrire. Garde `Interface`, `Moteur`, `Ressources` et `Licences` à côté de `Mod Studio VI.exe`.
 3. Ouvre **Mod Studio VI.exe**. Si Windows signale un composant manquant, installe [.NET Desktop Runtime 8 x64](https://dotnet.microsoft.com/fr-fr/download/dotnet/8.0) ou [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). L’application utilise aussi `curl.exe` et `tasklist.exe` de Windows.
 4. Choisis **FR** ou **EN** dans la barre du haut. Les textes fournis par les auteurs restent dans leur langue d’origine si aucune traduction n’est disponible.
@@ -53,7 +53,17 @@ Le test est statique. Il ne lance ni le jeu ni les scripts. Une empreinte valide
 - **Derniers ajouts** trie tout le catalogue. **Dernier lot ajouté** isole la dernière arrivée. **Tout le catalogue** retire les filtres. **Mises à jour récentes** utilise les dates fournies par les sources.
 - Dans **Sources**, configure la fréquence ou utilise **Ajouter une source** puis **Vérifier et ajouter**. Utilise un lien HTTPS public sans identifiant ni clé privée. Les flux RSS, Atom et JSON, les plans de site XML, certains dépôts et certaines pages HTML sont lisibles.
 - Jusqu’à 24 sources personnelles peuvent afficher jusqu’à 400 fiches chacune. Certaines pages dynamiques restent inaccessibles. Pour les fiches externes, récupère l’archive chez l’auteur puis utilise **ZIP local**. Retirer la source conserve les fichiers installés.
-- Un projet peut être référencé plusieurs fois et les résultats incluent aussi des outils. Le nombre de fiches varie après synchronisation.
+- **Regroupés** rassemble les publications qui correspondent par leur adresse, leur nom ou leur empreinte. Des homonymes peuvent subsister. Désactive le regroupement pour contrôler la liste complète. Les favoris et la file conservent chaque choix individuel.
+- **Choisir la source** change la publication, le lien, la version et les contrôles du mod. Vérifie le nom de l’auteur. Les images peuvent provenir d’une autre fiche correspondante. Une source personnelle ne reçoit jamais les autorisations d’installation directe du registre.
+- Le chargement des images et des détails manquants contacte les sites publics concernés. Certains bloquent les requêtes externes ou ne publient aucun aperçu.
+
+## Mises à jour
+
+Ouvre la cloche à côté du cœur. Le badge compte les mises à jour détectées. **Tout vérifier** actualise les sources, les moteurs et la version de Studio. Quand la version installée d’un mod est inconnue, indique sa fiche et sa version dans **Mes mods** pour permettre la comparaison.
+
+Hors session privée, Studio consulte les publications stables du dépôt au démarrage et toutes les six heures tant que l’application est ouverte. Le catalogue se synchronise toutes les six heures par défaut. Un choix de fréquence déjà enregistré, y compris le mode manuel, est conservé.
+
+Avec la version 0.10.0, ferme l’application, sauvegarde son dossier puis extrais la distribution complète 0.11.0 dans le dossier existant. Pour les versions suivantes, utilise **Installer** dans la cloche. Termine d’abord tout aperçu en cours. Le logiciel contrôle la taille et le SHA-256 publiés par GitHub puis redémarre. Une copie des anciens fichiers reste dans le dossier de mise à jour `.msvi-…/previous`. Le dossier du jeu, les profils, les téléchargements et les sauvegardes ne font pas partie du remplacement. Une erreur de remplacement déclenche une tentative de restauration. Si GitHub est inaccessible, consulte les [versions officielles](https://github.com/feretmarty-art/Mod-Studio-VI/releases) plus tard.
 
 ## Gérer et restaurer
 

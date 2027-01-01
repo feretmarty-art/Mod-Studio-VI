@@ -1,6 +1,6 @@
 # Compiler Mod Studio VI sous Windows x64
 
-Ce dépôt contient le moteur Blood, la fenêtre Windows, l’interface React et les scripts de construction. La version publiée des sources correspond à la base 0.10.0, avec des mentions de licence et une compilation autonome. Le ZIP Windows d’origine reste disponible dans la [version 0.10.0](https://github.com/feretmarty-art/Mod-Studio-VI/releases/tag/v0.10.0).
+Ce dépôt contient le moteur Blood, la fenêtre Windows, l’interface React et les scripts de construction. La version 0.11.0 inclut le regroupement des fiches, la cloche et la mise à jour intégrée. Le ZIP Windows d’origine reste disponible dans la [version 0.10.0](https://github.com/feretmarty-art/Mod-Studio-VI/releases/tag/v0.10.0).
 
 ## Environnement
 
@@ -59,6 +59,18 @@ blood test apps/vistudio/
 | [interface/FeedReader.cs](interface/FeedReader.cs) | Lecture des sources supplémentaires |
 | [interface/studio.tsx](interface/studio.tsx) | Interface et navigation |
 | [interface/compiler.ps1](interface/compiler.ps1) | Construction de la distribution Windows |
+
+## Vérifier la publication
+
+Les tests du dossier `tests` vérifient les images de flux, les adresses privées, les versions, les archives altérées et les chemins exclus. Fournis le ZIP Windows comme premier argument pour vérifier aussi l’extraction et la restauration après un verrouillage de fichier.
+
+```powershell
+dotnet run --project tests/Tests.csproj --artifacts-path "$build/checks" -- "$build/Mod-Studio-VI-0.11.0-win-x64.zip"
+& "$build/front/node_modules/.bin/esbuild.cmd" tests/catalog.ts --bundle --platform=node --outfile="$build/catalog.cjs"
+node "$build/catalog.cjs"
+```
+
+Utilise une étiquette `vX.Y.Z`, un ZIP `Mod-Studio-VI-X.Y.Z-win-x64.zip` avec un seul dossier racine `Mod Studio VI/` et un exécutable de même version. Le client contrôle la taille et le champ `digest` de l’API GitHub. Le fichier séparé `.sha256` permet aussi la vérification manuelle.
 
 ## Redistribution
 

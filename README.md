@@ -6,12 +6,12 @@
 
 <p align="center">
   <strong>Des mods VISE et ViceHook dans la même partie de GTA VI.</strong><br>
-  Windows x64 · Portable · Français / English · Version 0.10.0 en développement
+  Windows x64 · Portable · Français / English · Version 0.11.0 en développement
 </p>
 
 <p align="center">
-  <a href="https://github.com/feretmarty-art/Mod-Studio-VI/releases/download/v0.10.0/Mod-Studio-VI-0.10.0-win-x64.zip"><strong>⬇ Télécharger pour Windows (24 Mo)</strong></a>
-  &nbsp; · &nbsp; <a href="GUIDE.md">Guide d’installation</a> &nbsp; · &nbsp; <a href="https://github.com/feretmarty-art/Mod-Studio-VI/archive/b432bbc06833379d9e29aee3c66fd0f568a28061.zip">Sources 0.10.0 (ZIP)</a>
+  <a href="https://github.com/feretmarty-art/Mod-Studio-VI/releases/download/v0.11.0/Mod-Studio-VI-0.11.0-win-x64.zip"><strong>⬇ Télécharger pour Windows (24 Mo)</strong></a>
+  &nbsp; · &nbsp; <a href="GUIDE.md">Guide d’installation</a> &nbsp; · &nbsp; <a href="https://github.com/feretmarty-art/Mod-Studio-VI/archive/refs/tags/v0.11.0.zip">Sources 0.11.0 (ZIP)</a>
   &nbsp; · &nbsp; <a href="https://github.com/feretmarty-art/Mod-Studio-VI/releases">Toutes les versions</a>
   &nbsp; · &nbsp; <a href="https://ko-fi.com/aktarus27">Soutenir Aktarus</a>
 </p>
@@ -19,6 +19,18 @@
 ![Accueil de Mod Studio VI avec les nouveautés du catalogue](images/accueil.png)
 
 J’ai créé **Mod Studio VI** pour simplifier la personnalisation de GTA VI. Tu peux découvrir les créations de la communauté, choisir les mods à utiliser pour chaque partie et voir ce que chaque installation va changer avant de la confirmer.
+
+## Nouveautés de la version 0.11.0
+
+**Un mod, plusieurs sources.** Cherche DriveView et ouvre sa fiche. Dans **Choisir la source**, passe d’une publication à l’autre pour comparer les versions, les images et les options d’installation. Le catalogue regroupe les correspondances par défaut. Tu peux désactiver le regroupement pour consulter chaque fiche séparément.
+
+![Changement de source sur la fiche DriveView](images/sources-0.11.png)
+
+**La cloche à côté des favoris** rassemble les mises à jour détectées pour tes mods suivis, VISE, ViceHook et Mod Studio VI. Clique sur **Tout vérifier** pour relancer les contrôles. Pour une nouvelle version de Studio, **Installer** télécharge le ZIP Windows de la publication officielle, vérifie son empreinte SHA-256 et redémarre Studio après confirmation.
+
+> Tu utilises encore la version 0.10.0 ? Ferme Studio, sauvegarde ton dossier et extrais le ZIP 0.11.0 par-dessus l’installation existante. Garde les dossiers de données. Les prochaines versions stables seront proposées dans l’application.
+
+**English** · Search results now group matching listings. Choose the source on the mod page. The bell beside Favorites shows tracked mod, loader and app updates. Upgrade manually from 0.10.0 once to enable future in-app updates.
 
 ## Le mode hybride en pratique
 
@@ -41,7 +53,7 @@ Tu veux utiliser **Speed Trap** sous VISE et **Chrono VI** sous ViceHook ? Chois
 
 ## Démarrer
 
-1. [Télécharge l’archive Windows](https://github.com/feretmarty-art/Mod-Studio-VI/releases/download/v0.10.0/Mod-Studio-VI-0.10.0-win-x64.zip), extrais **tout le dossier** dans un emplacement accessible en écriture et ouvre **Mod Studio VI.exe**.
+1. [Télécharge l’archive Windows](https://github.com/feretmarty-art/Mod-Studio-VI/releases/download/v0.11.0/Mod-Studio-VI-0.11.0-win-x64.zip), extrais **tout le dossier** dans un emplacement accessible en écriture et ouvre **Mod Studio VI.exe**.
 2. Pour découvrir l’app, reste dans le **Laboratoire**. Dans **Catalogue**, clique sur **Actualiser** pour récupérer les nouveautés des sources.
 3. Pour jouer, sauvegarde ta progression et ferme le jeu et le lanceur. Dans **Profils**, sélectionne le dossier de ta partie Suspect Native contenant `mods` et `native`. Consulte **Mode hybride**.
 4. Ouvre une fiche, clique sur **Tester avec mes mods**, puis **Préparer l’installation**. Relis les changements et confirme.
@@ -49,9 +61,9 @@ Tu veux utiliser **Speed Trap** sous VISE et **Chrono VI** sous ViceHook ? Chois
 
 **Prérequis** · Windows x64, [.NET Desktop Runtime 8 x64](https://dotnet.microsoft.com/fr-fr/download/dotnet/8.0) et [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Le jeu et le lanceur sont à installer séparément. Aucun environnement de développement n’est nécessaire.
 
-**Profils hybrides reconnus en 0.10.0** · VISE 1.2.2 ou 1.2.5 et ViceHook 0.38.1 ou 0.39.0. Le [guide détaillé](GUIDE.md) décrit les réglages du profil, les chemins et les mises à niveau prises en charge.
+**Profils hybrides reconnus en 0.11.0** · VISE 1.2.2 ou 1.2.5 et ViceHook 0.38.1 ou 0.39.0. Le [guide détaillé](GUIDE.md) décrit les réglages du profil, les chemins et les mises à niveau prises en charge.
 
-> **English** · [Download the Windows ZIP](https://github.com/feretmarty-art/Mod-Studio-VI/releases/download/v0.10.0/Mod-Studio-VI-0.10.0-win-x64.zip), extract the entire folder, launch **Mod Studio VI.exe** and select **EN** in the top bar. [Quick start in English](GUIDE.md#premier-lancement).
+> **English** · [Download the Windows ZIP](https://github.com/feretmarty-art/Mod-Studio-VI/releases/download/v0.11.0/Mod-Studio-VI-0.11.0-win-x64.zip), extract the entire folder, launch **Mod Studio VI.exe** and select **EN** in the top bar. [Quick start in English](GUIDE.md#premier-lancement).
 
 ## Découvrir et organiser ses mods
 
@@ -83,10 +95,10 @@ Dans **VISE & ViceHook**, compare les versions installées aux publications offi
 <details>
 <summary><strong>Quel fichier télécharger sur GitHub ?</strong></summary>
 
-Choisis <code>Mod-Studio-VI-0.10.0-win-x64.zip</code> dans les fichiers de la version. Les archives « Source code » de la publication initiale v0.10.0 contiennent la documentation de l’époque. Les <a href="BUILD.md">sources compilables</a> sont désormais sur la branche principale. Le fichier <code>.sha256</code> permet de comparer l’empreinte du ZIP avec le résultat de cette commande PowerShell, exécutée dans le dossier du téléchargement.
+Choisis <code>Mod-Studio-VI-0.11.0-win-x64.zip</code> dans les fichiers de la version. Les archives « Source code » de la publication initiale v0.10.0 contiennent la documentation de l’époque. Les <a href="BUILD.md">sources compilables</a> sont désormais sur la branche principale. Le fichier <code>.sha256</code> permet de comparer l’empreinte du ZIP avec le résultat de cette commande PowerShell, exécutée dans le dossier du téléchargement.
 
 ```powershell
-Get-FileHash .\Mod-Studio-VI-0.10.0-win-x64.zip -Algorithm SHA256
+Get-FileHash .\Mod-Studio-VI-0.11.0-win-x64.zip -Algorithm SHA256
 ```
 
 </details>

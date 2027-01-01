@@ -1,7 +1,7 @@
 // Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root.
 Package {
     name: "vistudio"
-    version: "0.10.0"
+    version: "0.11.0"
     entry: "vistudio.main"
     windows: Windows {
         icon: "studio.ico"

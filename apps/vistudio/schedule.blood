@@ -2,6 +2,7 @@
 namespace vistudio
 
 priv fn load_schedule(mut s: State) needs { std.sys.Fs } {
+    if !exists("${s.base}/Donnees/frequence.txt") { s.schedule = 360; return }
     let raw = read_small("${s.base}/Donnees/frequence.txt",32).split("|")
     if raw.len() != 2 || !one_of(raw[0],"|0|15|60|360|1440|") { return }
     s.schedule = std.num.parse_u64(raw[0]) ?? 0

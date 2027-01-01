@@ -93,7 +93,24 @@ priv fn store_feed(base: str, req: std.json.Value) -> str needs { std.sys.Fs, st
                     release: cut(field(item,"release"),48), summary: cut(field(item,"summary"),450),
                     date: cut(field(item,"date"),32), published: cut(field(item,"published"),32) }
                 let image = field(item,"image")
-                if picture_url(image) { row.photos.push(image.clone()) }
+                // Display only. WebView uses the public image relay, not the archive downloader.
+                if image.starts_with("https://") && image.len() <= 1300 { row.photos.push(image.clone()) }
+                for photo in move strings(item,"photos") {
+                    if row.photos.len() >= 8 { break }
+                    if photo.starts_with("https://") && photo.len() <= 1300 && !row.photos.contains(photo) { row.photos.push(move photo) }
+                }
+                row.details = cut(field(item,"details"),2400)
+                row.how = cut(field(item,"how"),1200)
+                for old in feeds[i].rows {
+                    if old.page != page { continue }
+                    if row.photos.is_empty() { row.photos = old.photos.clone() }
+                    if row.release.is_empty() { row.release = old.release.clone() }
+                    if row.author.is_empty() { row.author = old.author.clone() }
+                    if row.summary.is_empty() { row.summary = old.summary.clone() }
+                    if row.details.is_empty() { row.details = old.details.clone() }
+                    if row.how.is_empty() { row.how = old.how.clone() }
+                    break
+                }
                 row.search = std.text.lower("${row.title} ${row.author} ${row.summary} ${row.page} ${row.source}")
                 rows.push(move row)
             }

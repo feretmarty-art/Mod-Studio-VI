@@ -40,6 +40,7 @@ const introTime = performance.now()
 if (!showIntro) intro.remove()
 window.onerror = (event, _, line, __, err) =>
   send('error', String(event) + ' @' + line + ' ' + err?.stack)
+import { versionOrder } from './variants'
 import { buildFeed, filterFeed, hasArchive, type Feed } from './catalog'
 import {
   ArrowRight,
@@ -71,6 +72,7 @@ import {
   Activity,
   RefreshCw,
   Clock3,
+  Bell,
   Settings,
   Gauge,
   ShieldCheck,
@@ -209,6 +211,72 @@ function Brand() {
 }
 // Native lazy loading can fetch several screens' worth of full-resolution
 // photos at once. Start previews just ahead of the viewport instead.
+const sourceCache = new Map<string, { at: number; item?: Partial<Mod> }>()
+const waiting = new Map<string, Set<() => void>>()
+const pendingPages = new Set<string>()
+let allowMetadata = false
+function hydrate(page: string) {
+  if (!allowMetadata || !page || pendingPages.has(page)) return
+  const cached = sourceCache.get(page)
+  if (cached && Date.now() - cached.at < (cached.item ? 1800000 : 60000)) return
+  pendingPages.add(page)
+  send('sourceDetails', page)
+}
+function sourceResult(page: string, item?: Partial<Mod>) {
+  pendingPages.delete(page)
+  if (sourceCache.size > 800)
+    sourceCache.delete(sourceCache.keys().next().value!)
+  sourceCache.set(page, { at: Date.now(), item })
+  waiting.get(page)?.forEach((fn) => fn())
+}
+function useSource(m: Mod, detail = false) {
+  const page =
+    m && (m.id.startsWith('feed:') || (detail && m.source === 'GTA6-Mods.fr'))
+      ? m.page
+      : ''
+  const [, redraw] = useState(0)
+  useEffect(() => {
+    if (!page) return
+    const callbacks = waiting.get(page) || new Set<() => void>()
+    const refresh = () => redraw((n) => n + 1)
+    callbacks.add(refresh)
+    waiting.set(page, callbacks)
+    if (detail && (!m.details || !m.photos.length)) hydrate(page)
+    return () => {
+      callbacks.delete(refresh)
+      if (!callbacks.size) waiting.delete(page)
+    }
+  }, [page, detail])
+  const item = sourceCache.get(page)?.item
+  if (!item) return m
+  return {
+    ...m,
+    photos: Array.from(
+      new Set([
+        ...m.photos.filter((x) => !x.includes('opengraph.githubassets.com')),
+        ...(item.photos || []),
+        ...m.photos,
+      ]),
+    ),
+    summary: m.summary || item.summary || '',
+    details: m.details || item.details || item.summary || '',
+    how: m.how || item.how || '',
+    author: m.author || item.author || '',
+    release: m.release || item.release || '',
+  }
+}
+const missingPictures = new IntersectionObserver((entries) => {
+  for (const entry of entries)
+    if (entry.isIntersecting) {
+      const el = entry.target as HTMLElement
+      missingPictures.unobserve(el)
+      if (el.dataset.page && el.isConnected) hydrate(el.dataset.page)
+    }
+})
+function loadMissing(el: HTMLDivElement) {
+  missingPictures.observe(el)
+  return () => missingPictures.unobserve(el)
+}
 const previewTimers = new WeakMap<HTMLImageElement, number>()
 const previews = new IntersectionObserver(
   (entries, observer) => {
@@ -251,13 +319,29 @@ function Picture({
   eager?: boolean
   onEmpty?: () => void
 }) {
+  m = useSource(m)
+  const personal = m?.id.startsWith('feed:')
   const [bad, error] = useState<string[]>([])
   const src =
-    cls === 'land' || (!eager && !n)
+    cls === 'land' || (!n && (!eager || personal))
       ? m?.photos.slice(n).find((u) => !bad.includes(u)) || m?.photos[n]
       : m?.photos[n]
+  const relay =
+    personal ||
+    (src &&
+      !/^https:\/\/(?:raw\.githubusercontent\.com|git\.gtahub\.st|(?:img\.)?gta6-mods\.fr|vise\.website|opengraph\.githubassets\.com|user-images\.githubusercontent\.com|github\.com|avatars\.githubusercontent\.com|repository-images\.githubusercontent\.com|i\.imgur\.com|codefloe\.com|gitlab\.com|codeberg\.org)\//i.test(
+        src,
+      ))
+  const preview =
+    relay && src
+      ? 'https://images.studio.invalid/preview?url=' + encodeURIComponent(src)
+      : src
   return !src || bad.includes(src) ? (
-    <div className={'emptyArt ' + cls}>
+    <div
+      ref={personal ? loadMissing : undefined}
+      data-page={personal ? m.page : undefined}
+      className={'emptyArt ' + cls}
+    >
       <Boxes size={35} />
       <small>{src ? 'Visuel indisponible' : 'Aucun visuel publié'}</small>
     </div>
@@ -267,11 +351,11 @@ function Picture({
       decoding="async"
       fetchPriority={eager ? 'high' : 'auto'}
       ref={eager ? undefined : observePreview}
-      data-preview={eager ? undefined : src}
+      data-preview={eager ? undefined : preview}
       className={cls}
       translate="no"
       alt={name(m)}
-      src={eager ? src : undefined}
+      src={eager ? preview : undefined}
       referrerPolicy="no-referrer"
       onError={() => {
         error((a) => [...a, src])
@@ -445,12 +529,12 @@ function splitHeadline(text: string) {
 function HomeA({ c }: { c: any }) {
   const { go, open, feed } = c
   const [failed, skip] = useState<Set<string>>(new Set())
-  const heroes: Mod[] = feed.entries
+  const heroes: Mod[] = feed.discover
     .filter(({ m }: any) => m.photos.length && !failed.has(m.id))
     .slice(0, 5)
     .map((x: any) => x.m)
   if (!heroes.length)
-    heroes.push(...feed.entries.slice(0, 5).map((x: any) => x.m))
+    heroes.push(...feed.discover.slice(0, 5).map((x: any) => x.m))
   const slide = c.slide < heroes.length ? c.slide : 0
   const m = heroes[slide]
   if (!m)
@@ -469,12 +553,12 @@ function HomeA({ c }: { c: any }) {
     m.source === 'GTA6-Mods.fr'
       ? ''
       : (language === 'en' && m.summary_en) || m.summary
-  const rail = feed.entries
+  const rail = feed.discover
     .filter((x: any) => x.m.id !== heroes[0].id)
     .slice(0, 10)
   const shown = new Set([heroes[0].id, ...rail.map(({ m }: any) => m.id)])
   const picks = new Map<string, Mod>()
-  for (const { m } of feed.entries) {
+  for (const { m } of feed.discover) {
     if (!shown.has(m.id) && !picks.has(m.source) && m.photos.length)
       picks.set(m.source, m)
   }
@@ -561,7 +645,7 @@ function HomeA({ c }: { c: any }) {
       <div className="railA">
         <div className="sectionTitle">
           <h2>Derniers ajouts</h2>
-          <span className="num">{fmt(feed.entries.length)} RÉFÉRENCES</span>
+          <span className="num">{fmt(feed.discover.length)} RÉFÉRENCES</span>
           <button
             className="homeSync"
             onClick={() => c.act('refresh')}
@@ -764,7 +848,18 @@ function Nav({ c }: any) {
           <kbd>Ctrl K</kbd>
         </button>
         <HeaderTools c={c} />
-        <div className="hicons">{[2, 3].map((i) => link(i))}</div>
+        <div className="hicons">
+          <button
+            className="navlink alertBell"
+            aria-label={c.bellTitle}
+            title={c.bellTitle}
+            onClick={() => c.M('notifications')}
+          >
+            <Bell size={19} />
+            {c.updates.length > 0 && <sup>{c.updates.length}</sup>}
+          </button>
+          {[2, 3].map((i) => link(i))}
+        </div>
         <button
           className="profile"
           title={p.root || 'Laboratoire'}
@@ -849,8 +944,23 @@ function App() {
   const [step, Step] = useState(0),
     [photo, Z] = useState(0)
   const proof = mode.startsWith('proof')
+  allowMetadata = !!d && !d.privateMode && (!proof || mode === 'proof-feed')
+  const [ota, setOta] = useState<any>({ ota: 'idle' })
   const nextSync = useRef(0)
   const nextEngineCheck = useRef(0)
+  useEffect(() => {
+    if (proof || !d?.mods || d.privateMode) return
+    const check = () => send('checkStudio')
+    const timer = window.setTimeout(check, 1600)
+    const poll = window.setInterval(() => {
+      nextEngineCheck.current = 0
+      check()
+    }, 6 * 3600000)
+    return () => {
+      clearTimeout(timer)
+      clearInterval(poll)
+    }
+  }, [!!d?.mods, d?.privateMode, proof])
   const [opening, setOpening] = useState(showIntro)
   const [startupError, setStartupError] = useState('')
   useEffect(() => {
@@ -944,6 +1054,33 @@ function App() {
   }
   useEffect(() => {
     const on = ({ data }: any) => {
+      if (data.sourceDetails !== undefined) {
+        sourceResult(data.sourceDetails, data.details)
+        return
+      }
+      if (data.ota) {
+        setOta((prev: any) =>
+          data.ota === 'current' || data.ota === 'available'
+            ? data
+            : { ...prev, ...data },
+        )
+        if (data.ota === 'available')
+          N(
+            'Mod Studio VI ' +
+              data.version +
+              ' · ' +
+              (language === 'en'
+                ? 'Update available'
+                : 'Mise à jour disponible'),
+          )
+        if (data.ota === 'failed')
+          N(
+            language === 'en'
+              ? 'Update interrupted. Check your connection, archive or folder access.'
+              : 'Mise à jour interrompue. Vérifie la connexion, le ZIP ou les droits du dossier.',
+          )
+        return
+      }
       if (typeof data.maximized === 'boolean' || data.engineHint) return
       if (data.captured) {
         Step((n) => n + 1)
@@ -988,7 +1125,7 @@ function App() {
   useEffect(() => {
     if (
       proof ||
-      page !== 7 ||
+      (page !== 7 && !!nextEngineCheck.current) ||
       !d ||
       d.privateMode ||
       busy ||
@@ -1005,7 +1142,7 @@ function App() {
       send('engines')
     }, 500)
     return () => window.clearTimeout(timer)
-  }, [page, d?.root, d?.privateMode, busy, modal, confirm, syncing])
+  }, [page, d?.root, d?.privateMode, busy, modal, confirm, syncing, ota.ota])
   useEffect(() => {
     if (
       proof ||
@@ -1029,7 +1166,7 @@ function App() {
   useEffect(() => {
     const last = Date.parse(d?.sync?.date || '')
     nextSync.current =
-      (syncing || !Number.isFinite(last) ? Date.now() : last) +
+      (syncing ? Date.now() : Number.isFinite(last) ? last : 0) +
       (d?.schedule || 0) * 60000
   }, [d?.schedule, d?.privateMode, syncing, d?.sync?.date])
   useEffect(() => {
@@ -1124,11 +1261,14 @@ function App() {
     return () => {
       if (!result) {
         const items = modInventory(d, map)
-        result = { items, infos: libraryInfo({ d, p: d.prefs, map }, items) }
+        result = {
+          items,
+          infos: libraryInfo({ d, p: d.prefs, map, feed }, items),
+        }
       }
       return result
     }
-  }, [d?.profile, d?.journals, d?.prefs?.links, d?.root, map, lang])
+  }, [d?.profile, d?.journals, d?.prefs?.links, d?.root, map, feed, lang])
   useEffect(() => {
     if (!opening || !d?.mods || proof) return
     const idle = window.requestIdleCallback((time) => {
@@ -1136,11 +1276,87 @@ function App() {
     })
     return () => window.cancelIdleCallback(idle)
   }, [opening, library])
+  const [modUpdates, setModUpdates] = useState<any[]>([])
+  useEffect(() => {
+    if (!d?.mods) return
+    const idle = window.requestIdleCallback(
+      () => {
+        const list = Array.from(library().infos.values()).filter(
+          (x) => !isPaused(x.g) && x.update,
+        )
+        setModUpdates(
+          Array.from(new Map(list.map((x) => [x.m!.id, x])).values()),
+        )
+      },
+      { timeout: 1500 },
+    )
+    return () => window.cancelIdleCallback(idle)
+  }, [library])
   useEffect(() => {
     S(0)
   }, [feed])
   useEffect(() => {
     if (!proof || !d?.mods) return
+    if (mode === 'proof-feed') {
+      if (step) {
+        send('done')
+        return
+      }
+      const first = d.mods.find((m: Mod) => m.id.startsWith('feed:'))
+      if (!first) {
+        send('error', 'Missing sample')
+        return
+      }
+      open(first)
+      const timer = setInterval(() => {
+        if (
+          document.querySelector<HTMLImageElement>('.gallery img')
+            ?.naturalWidth &&
+          document.querySelector('.prose p')?.textContent
+        ) {
+          clearInterval(timer)
+          send('shot', 'VI-Feed')
+        }
+      }, 300)
+      return () => clearInterval(timer)
+    }
+    if (mode === 'proof-updates') {
+      if (step >= 3) {
+        send('done')
+        return
+      }
+      const sample =
+        feed.sources.get('driveview') ||
+        Array.from(feed.sources.values()).find((a) => a.length > 1)
+      if (!step) M('notifications')
+      else if (step === 1 && sample) open(sample[0])
+      else if (step === 2 && sample?.[1]) {
+        const sel = document.querySelector<HTMLSelectElement>(
+          '.otherSources select',
+        )
+        if (!sel) {
+          send('error', 'Missing source picker')
+          return
+        }
+        sel.value = sample[1].id
+        sel.dispatchEvent(new Event('change', { bubbles: true }))
+      } else {
+        send('error', 'No example')
+        return
+      }
+      const timer = setTimeout(() => {
+        if (
+          step > 0 &&
+          document.querySelector<HTMLSelectElement>('.otherSources select')
+            ?.value !== sample?.[step - 1]?.id
+        ) {
+          send('error', 'Wrong source')
+          return
+        }
+        send('shot', 'VI-Updates-' + step)
+      }, 1100)
+      return () => clearTimeout(timer)
+    }
     if (mode === 'proof-language') {
       const checks = ['fr', 'en', 'fr']
       if (step >= checks.length) {
@@ -1259,7 +1475,7 @@ function App() {
       )
       if (focusList) setScope('latest')
       if (mode === 'proof-frame' && !step) S(4)
-      if (step === 2 && feed.entries[0]) open(feed.entries[0].m)
+      if (step === 2 && feed.discover[0]) open(feed.discover[0].m)
     }
     let cancelled = false
     const take = async () => {
@@ -1304,7 +1520,39 @@ function App() {
       </div>
     )
   const p = d.prefs
+  const updates: any[] = []
+  if (ota.version)
+    updates.push({
+      name: 'Mod Studio VI',
+      from: ota.current,
+      to: ota.version,
+      type: 'app',
+    })
+  d.engines.forEach((r: any, i: number) => {
+    const from = i ? d.profile.hybrid?.hook : d.profile.hybrid?.vise
+    if (from && r.version && (versionOrder(r.version, from) ?? 0) > 0)
+      updates.push({
+        name: environments[i],
+        type: 'engine',
+        from,
+        to: r.version,
+      })
+  })
+  for (const x of modUpdates)
+    if (map.has(x.m.id))
+      updates.push({
+        name: x.g.title,
+        type: 'mod',
+        from: x.installed,
+        to: x.m.release,
+        m: x.m,
+      })
+  const bellTitle =
+    (language === 'en' ? 'Updates' : 'Mises à jour') + ' · ' + updates.length
   const c = {
+    ota,
+    updates,
+    bellTitle,
     changeLanguage,
     library,
     d,
@@ -1376,6 +1624,20 @@ function App() {
         )}
       </main>
       {modal && <Overlay c={c} />}
+      {ota.ota === 'downloading' && (
+        <div className="shade high">
+          <div className="dialog">
+            <h2>Mod Studio VI {ota.version}</h2>
+            <p>
+              {language === 'en'
+                ? 'Downloading and verifying'
+                : 'Téléchargement et vérification'}{' '}
+              · {ota.progress}%
+            </p>
+            <progress max="100" value={ota.progress} />
+          </div>
+        </div>
+      )}
       {confirm && (
         <div className="shade high">
           <div className="dialog">
@@ -1547,7 +1809,7 @@ function Catalog({ c }: any) {
   const [directOnly, U] = useState(false),
     [followed, follow] = useState(false),
     [list, V] = useState(mode === 'proof-list'),
-    [group, G] = useState(false),
+    [group, G] = useState(true),
     [illustrated, I] = useState(false)
   const [offset, move] = useState(0),
     [count, setCount] = useState(36)
@@ -1615,7 +1877,7 @@ function Catalog({ c }: any) {
     move(0)
     U(false)
     follow(false)
-    G(false)
+    G(true)
     I(false)
     Q('')
     B('Toutes')
@@ -1693,10 +1955,26 @@ function Catalog({ c }: any) {
           <div className="feedScopes" aria-label="Périmètre du catalogue">
             {(
               [
-                ['all', 'Tout le catalogue', feed.entries.length],
-                ['latest', 'Dernier lot ajouté', feed.fresh.length],
-                ['changed', 'Fiches modifiées', feed.edits.length],
-                ['week', '7 derniers jours', feed.recent.length],
+                [
+                  'all',
+                  'Tout le catalogue',
+                  group ? feed.discover.length : feed.entries.length,
+                ],
+                [
+                  'latest',
+                  'Dernier lot ajouté',
+                  group ? feed.unique(feed.fresh).length : feed.fresh.length,
+                ],
+                [
+                  'changed',
+                  'Fiches modifiées',
+                  group ? feed.unique(feed.edits).length : feed.edits.length,
+                ],
+                [
+                  'week',
+                  '7 derniers jours',
+                  group ? feed.unique(feed.recent).length : feed.recent.length,
+                ],
               ] as const
             ).map(([id, label, n]) => (
               <button
@@ -1837,7 +2115,11 @@ function Catalog({ c }: any) {
         </button>
         {page === 1 && (
           <button
-            title="Regrouper uniquement les ZIP ayant une empreinte identique"
+            title={
+              language === 'en'
+                ? 'Group listings for the same mod'
+                : 'Regrouper les fiches du même mod'
+            }
             aria-pressed={group}
             className={group ? 'accent' : ''}
             onClick={() => G(!group)}
@@ -3152,18 +3434,6 @@ function ControlRow({
   )
 }
 
-function versionOrder(a: string, b: string) {
-  const valid = /^v?\d+(\.\d+){0,4}$/i
-  if (!valid.test(a) || !valid.test(b)) return null
-  const parts = (v: string) => v.replace(/^v/i, '').split('.').map(Number)
-  const l = parts(a),
-    r = parts(b)
-  for (let i = 0; i < Math.max(l.length, r.length); i++) {
-    const diff = (l[i] || 0) - (r[i] || 0)
-    if (diff) return diff
-  }
-  return 0
-}
 function libraryInfo(c: any, items: LocalMod[]) {
   const { d, p } = c
   const byName = new Map<string, Mod[]>()
@@ -3192,6 +3462,23 @@ function libraryInfo(c: any, items: LocalMod[]) {
     const rel = g.entry?.rel || g.files[0].rel
     const link = p.links?.find((a: any) => a.root === d.root && a.rel === rel)
     const exact = j?.digest ? byHash.get(j.digest) : undefined
+    // A refreshed registry may no longer contain the installed ZIP's digest.
+    // Remember only the matching catalog id and version, never local file paths.
+    let knownArchive: { id: string; release: string } | undefined
+    if (!d.privateMode && /^[a-f0-9]{64}$/i.test(j?.digest || '')) {
+      const storageKey = 'version:' + j.digest
+      try {
+        if (exact?.release)
+          localStorage.setItem(
+            storageKey,
+            JSON.stringify({ id: exact.id, release: exact.release }),
+          )
+        else
+          knownArchive = JSON.parse(localStorage.getItem(storageKey) || 'null')
+      } catch {
+        /* Tracking still works from journal entries without WebView storage. */
+      }
+    }
     const alias = (
       {
         'Better Gun Sounds': 'fr:bgs-better-gun-sounds',
@@ -3199,17 +3486,44 @@ function libraryInfo(c: any, items: LocalMod[]) {
       } as Record<string, string>
     )[g.title]
     const candidates = byName.get(cleanName(g.title)) || []
-    const match = candidates.length === 1 ? candidates[0] : undefined
-    const m: Mod | undefined = g.system
+    const match =
+      candidates.length &&
+      candidates.every(
+        (x) =>
+          c.feed.related.get(x.id) === c.feed.related.get(candidates[0].id),
+      )
+        ? candidates.find(hasArchive) || candidates[0]
+        : undefined
+    let m: Mod | undefined = g.system
       ? undefined
       : link
         ? c.map.get(link.id)
-        : c.map.get(g.origin) || exact || c.map.get(alias) || match
+        : c.map.get(g.origin) ||
+          exact ||
+          c.map.get(knownArchive?.id) ||
+          c.map.get(alias) ||
+          match
     const detected =
       (g.origin === m?.id ? g.release : '') ||
       controls.find((x) => x.kind === 'version')?.value ||
-      (exact && exact.id === m?.id ? exact.release : '')
-    const installed = detected || link?.version || ''
+      (exact && exact.id === m?.id ? exact.release : '') ||
+      (knownArchive && knownArchive.id === m?.id ? knownArchive.release : '')
+    const archive = j?.title?.match(/^(.+?)[ ._-]v?(\d+(?:\.\d+){1,4})\.zip$/i)
+    const namedVersion =
+      archive && m && cleanName(archive[1]) === cleanName(m.title)
+        ? archive[2]
+        : ''
+    const installed = detected || link?.version || namedVersion
+    if (m && installed && !link) {
+      for (const other of c.feed.sources.get(m.id) || []) {
+        if (c.feed.related.get(m.id) !== c.feed.related.get(other.id)) continue
+        if (
+          (versionOrder(other.release, installed) ?? 0) > 0 &&
+          (!m.release || (versionOrder(other.release, m.release) ?? 0) > 0)
+        )
+          m = other
+      }
+    }
     const rank =
       m?.release && installed ? versionOrder(m.release, installed) : null
     const status =
@@ -4821,6 +5135,7 @@ function HybridTrial({ c, m }: { c: any; m: Mod }) {
 }
 
 function Details({ c, m, comparison = false }: any) {
+  m = useSource(c.feed.byId.get(m.id)?.m || m, true)
   if (language === 'en')
     m = {
       ...m,
@@ -4832,9 +5147,7 @@ function Details({ c, m, comparison = false }: any) {
   const n = comparison ? 0 : Math.min(photo, Math.max(0, m.photos.length - 1)),
     multiple = !comparison && m.photos.length > 1
   const change = (i: number) => Z((i + m.photos.length) % m.photos.length)
-  const offers = m.hash
-    ? d.mods.filter((o: Mod) => o.hash === m.hash && o.id !== m.id)
-    : []
+  const offers: Mod[] = c.feed.sources.get(m.id) || [m]
   const direct = hasArchive(m)
   return (
     <div className={'detail ' + (comparison ? 'paired' : '')}>
@@ -4926,6 +5239,43 @@ function Details({ c, m, comparison = false }: any) {
               </span>
             )}
         </small>
+        {!comparison && offers.length > 1 && (
+          <label className="otherSources">
+            <span>
+              <Layers size={15} />
+              {language === 'en' ? 'Choose source' : 'Choisir la source'} ·{' '}
+              {offers.length}
+            </span>
+            <select
+              translate="no"
+              value={m.id}
+              onChange={(e) => {
+                const other = c.map.get(e.target.value)
+                if (other) c.open(other)
+              }}
+            >
+              {offers.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {[
+                    o.source,
+                    o.id === m.id ? ver(m) : o.release && ver(o),
+                    o.author,
+                    hasArchive(o)
+                      ? language === 'en'
+                        ? 'Verified ZIP'
+                        : 'ZIP vérifié'
+                      : '',
+                    offers.some((q) => q.id !== o.id && q.source === o.source)
+                      ? o.title
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <HybridTrial c={c} m={m} key={m.id + d.root} />
         <p translate="no">
           {m.source === 'GTA6-Mods.fr' ? t(m.summary) : m.summary}
@@ -5008,11 +5358,7 @@ function Details({ c, m, comparison = false }: any) {
             Ajouter avec les dépendances
           </button>
         )}
-        {offers.map((o: Mod) => (
-          <button key={o.id} onClick={() => c.open(o)}>
-            Même archive · {o.title} ({o.source}) <ArrowRight />
-          </button>
-        ))}
+
         {m.hash && (
           <div className="hash">
             SHA-256
@@ -5029,6 +5375,136 @@ function Details({ c, m, comparison = false }: any) {
         {!direct && !comparison && !['vise', 'vicehook'].includes(m.id) && (
           <Repository key={m.page} c={c} url={m.page} />
         )}
+      </div>
+    </div>
+  )
+}
+function Notifications({ c }: any) {
+  const { ota, d, updates } = c
+  const en = language === 'en'
+  const checking =
+    ota.ota === 'checking' || c.syncing || ota.ota === 'downloading'
+  const install = () =>
+    c.ask(
+      en
+        ? 'Mod Studio will verify the ZIP, close and restart. Your profiles and downloads will be kept.'
+        : 'Mod Studio va vérifier le ZIP, se fermer et redémarrer. Tes profils et téléchargements seront conservés.',
+      () => send('installStudio', ota.version),
+    )
+  return (
+    <div className="notices">
+      <div className="noticeTop">
+        <div>
+          <small>MOD STUDIO VI {ota.current && ' / ' + ota.current}</small>
+          <h2>{c.bellTitle}</h2>
+        </div>
+        <button
+          className="std"
+          disabled={checking || d.privateMode}
+          onClick={() => {
+            send('checkStudio')
+            send('engines')
+            c.act('refresh')
+          }}
+        >
+          <RefreshCw className={checking ? 'spin' : ''} />
+          {en ? 'Check all' : 'Tout vérifier'}
+        </button>
+      </div>
+      <p aria-live="polite">
+        {d.privateMode
+          ? en
+            ? 'Automatic checks are paused in private mode.'
+            : 'Vérification en pause en session privée.'
+          : ota.ota === 'offline'
+            ? en
+              ? 'Unable to contact GitHub or verify the published package.'
+              : 'GitHub indisponible ou publication impossible à vérifier.'
+            : ota.ota === 'failed'
+              ? en
+                ? 'Installation interrupted. Check the release on GitHub.'
+                : 'Installation interrompue. Vérifie la publication sur GitHub.'
+              : checking
+                ? en
+                  ? 'Checking for updates…'
+                  : 'Recherche de mises à jour…'
+                : ota.ota === 'current'
+                  ? en
+                    ? 'Your version of Mod Studio VI is up to date.'
+                    : 'Ta version de Mod Studio VI est à jour.'
+                  : ota.version
+                    ? en
+                      ? 'A new stable version is available.'
+                      : 'Une nouvelle version stable est disponible.'
+                    : ''}
+      </p>
+      {updates.map((x: any) => (
+        <div className="noticeRow" key={x.m?.id || x.name}>
+          <div>
+            <small translate="no">
+              {x.type === 'mod'
+                ? x.m.source
+                : x.type === 'app'
+                  ? 'GITHUB · WINDOWS X64'
+                  : en
+                    ? 'LOADER'
+                    : 'MOTEUR'}
+            </small>
+            <strong translate="no">{x.name}</strong>
+            <span translate="no">
+              {x.from} → {x.to}
+            </span>
+          </div>
+          {x.type === 'app' ? (
+            <button
+              className="primary"
+              disabled={d.privateMode || checking}
+              onClick={install}
+            >
+              <Download />
+              {en ? 'Install' : 'Installer'} · {size(ota.size)}
+            </button>
+          ) : (
+            <button
+              className="std"
+              onClick={() => (x.type === 'engine' ? c.go(7) : c.open(x.m))}
+            >
+              {x.type === 'engine'
+                ? en
+                  ? 'Manage'
+                  : 'Gérer'
+                : en
+                  ? 'View mod'
+                  : 'Voir le mod'}
+              <ArrowRight />
+            </button>
+          )}
+        </div>
+      ))}
+      {!updates.length && !checking && (
+        <div className="noticeBlank">
+          <Bell />
+          {en
+            ? 'No newer versions detected for tracked mods and loaders.'
+            : 'Aucune nouvelle version détectée pour les mods suivis et les moteurs.'}
+        </div>
+      )}
+      <div className="noticeFoot">
+        <p>
+          {en
+            ? 'Mod alerts use the active profile, known versions and the last catalog sync.'
+            : 'Les alertes de mods utilisent le profil actif, les versions connues et la dernière synchronisation.'}
+        </p>
+        <button
+          onClick={() =>
+            send(
+              'open',
+              'https://github.com/feretmarty-art/Mod-Studio-VI/releases/latest',
+            )
+          }
+        >
+          GitHub <ExternalLink size={15} />
+        </button>
       </div>
     </div>
   )
@@ -5072,9 +5548,15 @@ function Overlay({ c }: any) {
         {modal === 'detail' && map.has(focus) && (
           <div className={other ? 'duel' : ''}>
             {other && <Details c={c} m={map.get(compare)} comparison />}
-            <Details c={c} m={map.get(focus)} comparison={!!other} />
+            <Details
+              key={focus}
+              c={c}
+              m={map.get(focus)}
+              comparison={!!other}
+            />
           </div>
         )}
+        {modal === 'notifications' && <Notifications c={c} />}
         {modal === 'report' && (
           <div className="box">
             <h2>{d.heading}</h2>

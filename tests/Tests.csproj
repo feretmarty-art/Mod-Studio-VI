@@ -1,0 +1,15 @@
+<!-- Mod Studio VI - Copyright (C) 2026 Aktarus. GNU GPL version 3 only. Section 7 terms: see ADDITIONAL-TERMS.md at the project root. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <SourceDir Condition="'$(SourceDir)'==''">../interface</SourceDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(SourceDir)/FeedReader.cs;$(SourceDir)/StudioUpdate.cs" />
+    <PackageReference Include="AngleSharp" Version="1.11.4" />
+  </ItemGroup>
+</Project>

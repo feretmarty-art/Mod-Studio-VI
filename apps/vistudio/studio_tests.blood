@@ -519,12 +519,13 @@ test "Simulation scans a manifest and literal hotkeys without creating files or 
 test "Personal sources are metadata only and retain the last good index on failure" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         std.sys.Fs.make_dir_all("/studio/Donnees")?
-        let add = std.json.Value.parse(r#"{"op":"feedCreate","name":"Mods","kind":"JSON","value":"https://example.org/feed","items":[{"title":"A","page":"https://example.org/1","direct":true,"hash":"bad","summary":"VISE"},{"title":"B","page":"https://example.org/1"}]}"#)?
+        let add = std.json.Value.parse(r#"{"op":"feedCreate","name":"Mods","kind":"JSON","value":"https://example.org/feed","items":[{"title":"A","page":"https://example.org/1","direct":true,"hash":"bad","summary":"VISE","image":"https://cdn.example.org/cover.jpg","photos":["https://cdn.example.org/cover.jpg","http://localhost/x","https://cdn.example.org/b.png"],"details":"Complete","how":"Use"},{"title":"B","page":"https://example.org/1"}]}"#)?
         let s = State {base:"/studio"}
         assert feed_command(mut s,add)
         assert s.feeds.len() == 1 && s.feeds[0].count == 1
         assert !s.catalog.mods[0].direct && s.catalog.mods[0].hash.is_empty() && s.catalog.mods[0].engine == "VISE"
         let id = s.catalog.mods[0].id.clone()
+        assert s.catalog.mods[0].photos.len() == 2 && s.catalog.mods[0].details == "Complete" && s.catalog.mods[0].how == "Use"
         assert !feed_command(mut s,add)
         let err = std.json.Value.parse(r#"{"op":"feedUpdate","value":"https://example.org/feed","error":"HTTP 403"}"#)?
         assert feed_command(mut s,err)

@@ -60,7 +60,36 @@ sealed class StudioWindow : Form
     readonly SemaphoreSlim calls = new(1);
     Process? engine;
     int serial;
-    bool updating;
+    bool updating, checkingRelease, installingRelease;
+    StudioUpdate.Package? offered;
+    async Task Release(string op,string requested){
+        if(checkingRelease||installingRelease)return;
+        var install=op=="installStudio";
+        checkingRelease=true;
+        try{
+            if(!install){
+                Send(new {ota="checking",current=StudioUpdate.Current});
+                offered=await StudioUpdate.Latest(lifetime.Token);
+                if(!lifetime.IsCancellationRequested)Send(new {ota=offered==null?"current":"available",current=StudioUpdate.Current,version=offered?.Version,size=offered?.Size});
+                return;
+            }
+            if(updating||calls.CurrentCount==0||offered is not {} package||package.Version!=requested)throw new InvalidOperationException();
+            installingRelease=true;
+            Send(new {ota="downloading",progress=0});
+            var report=new Progress<int>(p=>{if(installingRelease&&!lifetime.IsCancellationRequested)Send(new {ota="downloading",progress=p});});
+            var stage=await Task.Run(()=>StudioUpdate.Prepare(root,package,report,lifetime.Token),lifetime.Token);
+            if(lifetime.IsCancellationRequested)return;
+            if(engine!=null&&!engine.HasExited){
+                engine.StandardInput.Close();
+                using var timeout=new CancellationTokenSource(12000);
+                await engine.WaitForExitAsync(timeout.Token);
+            }
+            StudioUpdate.Launch(stage);
+            Close();
+        }catch(Exception){
+            if(!lifetime.IsCancellationRequested)Send(new {ota=install?"failed":"offline",current=StudioUpdate.Current});
+        }finally{checkingRelease=installingRelease=false;}
+    }
     readonly NotifyIcon tray = new() { Text = "Mod Studio VI" };
     void RestoreWindow()
     {
@@ -218,6 +247,7 @@ sealed class StudioWindow : Form
         if (proof) { File.WriteAllText(Path.Combine(root,"Exports","erreur-interface.txt"),e.ToString()); Environment.ExitCode=2; Close(); }
         else MessageBox.Show(this,e.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
     }
+    readonly SemaphoreSlim previews=new(5), pages=new(3);
     async Task Init()
     {
         string settings = Path.Combine(root,"Donnees","cache.txt");
@@ -234,6 +264,25 @@ sealed class StudioWindow : Form
         w.Settings.IsPasswordAutosaveEnabled = false;
         w.Settings.IsGeneralAutofillEnabled = false;
         w.SetVirtualHostNameToFolderMapping("studio.local",Path.Combine(root,"Interface"),CoreWebView2HostResourceAccessKind.DenyCors);
+        const string prefix="https://images.studio.invalid/preview?url=";
+        w.AddWebResourceRequestedFilter(prefix+"*",CoreWebView2WebResourceContext.Image,CoreWebView2WebResourceRequestSourceKinds.All);
+        w.WebResourceRequested += async (_,args)=>{
+            if(!args.Request.Uri.StartsWith(prefix,StringComparison.Ordinal))return;
+            var uri=args.Request.Uri[prefix.Length..];
+            var deferral=args.GetDeferral();
+            try{
+                using var timeout=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                timeout.CancelAfter(14000);
+                await previews.WaitAsync(timeout.Token);
+                try{
+                    var picture=await FeedReader.Preview(Uri.UnescapeDataString(uri),timeout.Token);
+                    if(!IsDisposed)args.Response=env.CreateWebResourceResponse(new MemoryStream(picture.bytes),200,"OK",
+                        $"Content-Type: {picture.mime}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: private, max-age=1800");
+                }finally{previews.Release();}
+            }catch(Exception) when (!lifetime.IsCancellationRequested){
+                args.Response=env.CreateWebResourceResponse(null,404,"Unavailable","Cache-Control: no-store");
+            }catch(OperationCanceledException){}finally{if(!IsDisposed)deferral.Complete();}
+        };
         w.NavigationStarting += (_,e) => e.Cancel = !e.Uri.StartsWith(Origin,StringComparison.Ordinal);
         w.NewWindowRequested += (_,e)=>e.Handled=true;
         w.PermissionRequested += (_,e) => e.State = CoreWebView2PermissionState.Deny;
@@ -359,7 +408,9 @@ sealed class StudioWindow : Form
                 await Call(JsonSerializer.Serialize(new { op, windows }));
             return;
         }
-        if(proof && op!="inspect" && !(op=="trial" && mode=="proof-trial")) return;
+        if(proof && op!="inspect" && !(op=="sourceDetails" && mode=="proof-feed") && !(op=="trial" && mode=="proof-trial")) return;
+        if(op is "checkStudio" or "installStudio"){await Release(op,str);return;}
+        if(installingRelease&&op!="window")return;
         if(op=="language" && str is "en" or "fr") {
             english=str=="en";
             SetTrayLanguage();
@@ -393,6 +444,21 @@ sealed class StudioWindow : Form
         }
         if(op=="folder") {
             if(str is "Exports" or "Telechargements" or "Laboratoire") Process.Start(new ProcessStartInfo(Path.Combine(root,str)){UseShellExecute=true});
+            return;
+        }
+        if(op=="sourceDetails"){
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            timeout.CancelAfter(16000);
+            object? details=null;
+            try{
+                await pages.WaitAsync(timeout.Token);
+                try{
+                    var packet=await FeedReader.Read("detail",str,"",timeout.Token);
+                    using var parsed=JsonDocument.Parse(packet);
+                    if(parsed.RootElement.TryGetProperty("items",out var items)&&items.GetArrayLength()>0)details=items[0].Clone();
+                }finally{pages.Release();}
+            }catch(OperationCanceledException){}
+            if(!IsDisposed&&!lifetime.IsCancellationRequested)Send(new {sourceDetails=str,details});
             return;
         }
         if(op is "feedAdd" or "feedRefresh"){
@@ -446,6 +512,7 @@ sealed class StudioWindow : Form
     [STAThread] static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        if(args.Length==2&&args[0]=="--apply-update"){StudioUpdate.Apply(args[1]);return;}
         var mode=args.Length>0 && args[0].StartsWith("proof") ? args[0] : "app";
         using var mutex = new Mutex(true,"Local\\MSVI-"+mode,out var entered);
         if(!entered) return;
