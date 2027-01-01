@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="72" viewBox="0 0 480 72" role="img" aria-labelledby="title">
+  <title id="title">Télécharger Mod Studio VI pour Windows x64, ZIP de 24 Mo</title>
+  <path fill="#ffd23f" d="M10 0H480V48L456 72H0V10Q0 0 10 0"/>
+  <g fill="#101215">
+    <path d="M16 16h33l8 8v32H16z"/>
+    <text x="74" y="43" font-family="Arial,Helvetica,sans-serif" font-size="18.5" font-weight="bold">Télécharger pour Windows</text>
+    <path opacity=".35" d="M343 16h1v40h-1z"/>
+    <g font-family="Arial,Helvetica,sans-serif" font-size="13" font-weight="bold" letter-spacing="1">
+      <text x="364" y="31">x64 · ZIP</text>
+      <text x="364" y="50">24 Mo</text>
+    </g>
+    <path d="M450 0h6l-10 20h-6zm10 0h6l-10 20h-6zm10 0h6l-10 20h-6z" opacity=".25"/>
+  </g>
+  <path stroke="#ffd23f" fill="none" stroke-width="2.6" d="M36.5 24v16m-7-7 7 7 7-7M26 42v5h21v-5"/>
+</svg>
