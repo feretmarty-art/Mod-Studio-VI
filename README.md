@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/feretmarty-art/Mod-Studio-VI/releases/download/v0.10.0/Mod-Studio-VI-0.10.0-win-x64.zip"><strong>⬇ Télécharger pour Windows (24 Mo)</strong></a>
-  &nbsp; · &nbsp; <a href="GUIDE.md">Guide d’installation</a> &nbsp; · &nbsp; <a href="BUILD.md">Code source</a>
+  &nbsp; · &nbsp; <a href="GUIDE.md">Guide d’installation</a> &nbsp; · &nbsp; <a href="https://github.com/feretmarty-art/Mod-Studio-VI/archive/b432bbc06833379d9e29aee3c66fd0f568a28061.zip">Sources 0.10.0 (ZIP)</a>
   &nbsp; · &nbsp; <a href="https://github.com/feretmarty-art/Mod-Studio-VI/releases">Toutes les versions</a>
   &nbsp; · &nbsp; <a href="https://ko-fi.com/aktarus27">Soutenir Aktarus</a>
 </p>
@@ -111,7 +111,7 @@ Le [moteur Blood](apps/vistudio/) et [l’interface Windows et React](interface/
 
 [Télécharger les sources actuelles](https://github.com/feretmarty-art/Mod-Studio-VI/archive/refs/heads/main.zip) · [Compiler sous Windows](BUILD.md) · [Résumé en français](LICENCE-FR.md) · [GPLv3](LICENSE) · [Composants tiers](THIRD-PARTY.md)
 
-L’étiquette historique v0.10.0 précède l’ouverture du code. Pour obtenir les sources de la base 0.10.0 avec les scripts de compilation autonomes, utilise la branche principale.
+L’étiquette historique v0.10.0 précède l’ouverture du code. [L’archive des sources 0.10.0](https://github.com/feretmarty-art/Mod-Studio-VI/archive/b432bbc06833379d9e29aee3c66fd0f568a28061.zip) inclut les scripts de compilation autonomes et les mentions de licence. Ce lien reste valable quand la branche principale évolue.
 
 ## Suivre le développement
 
